@@ -37,10 +37,13 @@ from airflow.providers.snowflake.hooks.snowflake import SnowflakeHook
 SNOWFLAKE_CONN_ID = "snowflake_conn_25"
 TABLE = "NHL_RAW.RAW.GAMES_SHIFTS_RAW"
 SEASONS = ["20252026", "20262027"]
-FINAL = 7  # gameStateId of a finished game
+FINAL_STATES = ("OFF", "FINAL")  # gameState of a finished game in the schedule
 PAUSE_SECONDS = 0.3  # between games, to stay gentle with the NHL sites
 
-GAMES_URL = "https://api.nhle.com/stats/rest/en/game?cayenneExp=season={season}%20and%20gameType=2"
+# The season's dates, then the schedule one week at a time. The stats API's game list
+# (stats/rest/en/game) no longer accepts a season or date filter, only a single game id (since Dec 2026)
+SEASON_URL = "https://api.nhle.com/stats/rest/en/season?cayenneExp=id={season}"
+SCHEDULE_URL = "https://api-web.nhle.com/v1/schedule/{date}"
 REPORT_URL = "https://www.nhl.com/scores/htmlreports/{season}/{side}{game_number}.HTM"
 PBP_URL = "https://api-web.nhle.com/v1/gamecenter/{game_id}/play-by-play"
 BOXSCORE_URL = "https://api-web.nhle.com/v1/gamecenter/{game_id}/boxscore"
@@ -175,8 +178,25 @@ def boxscore_mismatches(game_id, payload):
 
 
 def season_game_ids(season):
-    games = get(GAMES_URL.format(season=season)).json().get("data", [])
-    return sorted(game["id"] for game in games if game.get("gameStateId") == FINAL)
+    """Ids of the season's finished regular season games, read from the schedule week by week, from
+    the first day of the season to its last day or today."""
+    dates = get(SEASON_URL.format(season=season)).json()["data"][0]
+    date = dates["startDate"][:10]
+    last_date = min(dates["regularSeasonEndDate"][:10], datetime.now().strftime("%Y-%m-%d"))
+    game_ids = set()
+    while date and date <= last_date:
+        week = get(SCHEDULE_URL.format(date=date)).json()
+        for day in week["gameWeek"]:
+            for game in day["games"]:
+                if (
+                    game["season"] == int(season)
+                    and game["gameType"] == 2
+                    and game["gameState"] in FINAL_STATES
+                ):
+                    game_ids.add(game["id"])
+        date = week.get("nextStartDate")
+        time.sleep(PAUSE_SECONDS)
+    return sorted(game_ids)
 
 
 @dag(

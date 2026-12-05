@@ -73,12 +73,28 @@ def nhl_raw_pipeline():
 
     @task
     def extract_nhl_data(game_date: str):
-        game_date = game_date.replace("-", "")
-        # gameType=2: regular season only
-        url = f"https://api.nhle.com/stats/rest/en/game?cayenneExp=gameDate=%22{game_date}%22%20and%20gameType=2"
-        response = requests.get(url)
-        response.raise_for_status()
-        return response.json()
+        # The stats API's game list (stats/rest/en/game) no longer accepts a date filter, only a
+        # single game id (since Dec 2026). The date's games come from the schedule, then each game is
+        # read by id, and the payload is rebuilt in the old shape, {"data": [...], "total": n}, so
+        # GAMES_RAW and stg_nhl_api__games don't change.
+        schedule = requests.get(f"https://api-web.nhle.com/v1/schedule/{game_date}", timeout=30)
+        schedule.raise_for_status()
+        # The schedule returns a week from game_date: keep only that day. gameType=2: regular season only
+        game_ids = [
+            game["id"]
+            for day in schedule.json()["gameWeek"]
+            if day["date"] == game_date
+            for game in day["games"]
+            if game["gameType"] == 2
+        ]
+        games = []
+        for game_id in game_ids:
+            response = requests.get(
+                f"https://api.nhle.com/stats/rest/en/game?cayenneExp=id={game_id}", timeout=30
+            )
+            response.raise_for_status()
+            games.extend(response.json().get("data", []))
+        return {"data": games, "total": len(games)}
 
     @task(trigger_rule="none_failed")
     def load_games_to_snowflake(payload: dict):
