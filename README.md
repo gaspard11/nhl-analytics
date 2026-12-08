@@ -4,39 +4,6 @@ A daily data pipeline for the NHL regular season. Every morning it fetches the l
 
 The final app lives here: [https://nhl-app.streamlit.app/](https://nhl-app.streamlit.app/)
 
-## New additions / changes
-
-What I have improved since the last full update of this README, on 7 October 2026.
-
-**In the app (see [Streamlit app](#streamlit-app))**
-
-* **Richer [Standings](#standings).** The same columns as on nhl.com: losses, overtime and shootout losses, points %, home, away and shootout records, the last 10 games as icons, and the current streak.
-* **New [Lead retention](#lead-retention) page.** Which teams turn their time in the lead into points, and which let their leads slip, compared with the league trend.
-* **Game stats.** Opening a game now compares the two teams: shots on goal, faceoffs, power play, penalty minutes, hits, blocked shots, giveaways and takeaways.
-* **Play by play log.** Every event of a game, with filters on the event type, the team and the period.
-* **Rosters.** The players who dressed for each team, by position, with their sweater number. The numbers also appear next to the names in the goal log and the play by play.
-* **Team colours.** When two teams have colours that are too close, the away team switches to its secondary colour, so the charts of a game stay readable.
-* **Faster Games page.** It starts with the last 7 days and has a Load more button, it only builds the details of the games that are open, and it prepares its data once a day instead of on every visit.
-* **Clearer game cards.** They now read away @ home, with `OT` or `SO` next to the winner's score.
-* **Player stats fix.** The page used to join three ranking tables, and a player with points but no goal, or no assist, was left out. It now reads a single table of skater stats.
-
-**In the data (see the [dbt README](dbt/README.md))**
-
-* **Full play by play.** `fct_games_events` holds every play of every game, not only the goals, with the players involved, the puck coordinates and the manpower situation.
-* **Power play simulator.** `fct_games_pp_segments` is the project's first dbt Python model. It replays each game penalty by penalty with the NHL rules, to cut it into segments of constant strength and to count the official power play opportunities, which the play by play doesn't give.
-* **Strength and net situations.** Each goal and each play now has two separate columns, one for who has more skaters and one for which net is empty, so a power play goal into an empty net keeps both.
-* **Game stats model.** `fct_games_stats` gives each team's stats for each game, and feeds the new stats in the app.
-* **More standings columns.** `fct_league_rankings` now gives each team's losses, overtime and shootout losses, points %, home, away and shootout records, the last 10 games and the current streak, with tests.
-* **Leading time.** `fct_games_leading_segments` cuts each game by who is leading, which gives the time each team spent in the lead for the Lead retention page.
-* **Players from the play by play.** Names, teams and rosters now come from the play by play, so the separate calls to the player API are gone from the DAG.
-* **Player team history.** `nhl_players_team_snapshot` now dates a move to the player's first game with the new team, instead of the day the run noticed it, and its history can be replayed date by date.
-* **More robust daily load.** The DAG now loads the last two days instead of one, so a game that was not finished at the previous run is picked up.
-* **Shifts.** The DAG now also loads each game's shift chart: every shift of every player, in `fct_games_shifts`.
-* **Goalie stats.** `fct_goalie_stats` gives each goalie's season to date games, time on ice, goals against, saves, shutouts, goals against average and save percentage, for every day. The time on ice comes from the shifts, the rest from the play by play.
-* **One architecture for the player stats.** Per-game stats in three families (common to every player, skater only, goalie only), and season to date totals in `fct_skater_stats` and `fct_goalie_stats`, which replace the three player ranking tables. The ranking is a simple sort, so the app does it. Skaters now also have their games played, time on ice, penalty minutes, shots, even strength / power play / short handed goals and assists and +/-, and goalies their games started and their wins, losses and OT losses, credited with the NHL's game-winning goal rule.
-* **Past shifts from the HTML reports.** The NHL shift API missed a week of games, recorded some shifts twice and put other teams' shifts into a game. A one-off DAG reloaded every past game from the NHL's HTML time on ice reports instead, which match the official time on ice, in the same format as the API. New tests flag those problems if the API repeats them.
-* **More tests and documentation.** The new play by play, roster, shift and goalie models have tests, and their columns are described.
-
 ## Why this project exists
 
 This is a learning project. I wanted hands on practice with Airflow, dbt, Snowflake and Streamlit, and I needed a subject with real data that changes every day. The NHL was a good fit: the data is public, it updates daily during the season, and the standings rules are complex enough to be interesting to model.
