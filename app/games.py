@@ -224,14 +224,14 @@ shown_games = (
 
 
 def score_row(game):
-    """Home team, logo, score, how the game ended (REG / OT / SO), score, logo, away team.
+    """Away team, logo, score, @, score, logo, home team. OT / SO is next to the winner's score.
     The winner's score is in bold."""
     home_score, away_score = game["HOME_TEAM_FINAL_SCORE"], game["AWAY_TEAM_FINAL_SCORE"]
     home_won = home_score > away_score
     home_score = f"**{home_score}**" if home_won else str(home_score)
     away_score = str(away_score) if home_won else f"**{away_score}**"
 
-    away_score_col, away_logo_col, away_team_col, end_col, home_score_col,home_logo_col, home_team_col   = st.columns(
+    away_team_col, away_logo_col, away_score_col, at_col, home_score_col, home_logo_col, home_team_col = st.columns(
         7, vertical_alignment="center"
     )
     home_score_display = home_score
@@ -248,7 +248,7 @@ def score_row(game):
     home_team_col.text(game["HOME_TEAM"], text_alignment="center", width="stretch")
     home_logo_col.container(horizontal_alignment="center").image(game["HOME_TEAM_LOGO"], width=SCORE_ROW_LOGO_WIDTH)
     home_score_col.markdown(home_score_display, text_alignment="center", width="stretch")
-    end_col.text('@', text_alignment="center", width="stretch")
+    at_col.text('@', text_alignment="center", width="stretch")
     away_score_col.markdown(away_score_display, text_alignment="center", width="stretch")
     away_logo_col.container(horizontal_alignment="center").image(game["AWAY_TEAM_LOGO"], width=SCORE_ROW_LOGO_WIDTH)
     away_team_col.text(game["AWAY_TEAM"], text_alignment="center", width="stretch")
