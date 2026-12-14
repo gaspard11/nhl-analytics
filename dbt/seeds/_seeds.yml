@@ -9,6 +9,7 @@ seeds:
         CONFERENCE_NAME: varchar
         DIVISION_NAME: varchar
         LOGO_URL: varchar
+        ABBREVIATION: varchar
         NAME: varchar
         ARENA_NAME: varchar
         ARENA_LONGITUDE: number(9,6)

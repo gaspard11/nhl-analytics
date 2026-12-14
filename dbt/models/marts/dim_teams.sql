@@ -6,6 +6,7 @@ select
     division_name,
     logo_url,
     name,
+    abbreviation,
     arena_name,
     arena_longitude,
     arena_latitude
