@@ -288,8 +288,8 @@ def model(dbt, session):
         )
         .to_pandas()
     )
-    games = dbt.ref("fct_games").select("game_id", "home_team_id", "away_team_id").to_pandas()
-
+    games = dbt.ref("fct_games").select("game_id", "home_team_id", "away_team_id", "last_period_type").to_pandas()
+    
     # Snowflake returns uppercase column names
     events.columns = events.columns.str.lower()
     games.columns = games.columns.str.lower()
@@ -326,6 +326,9 @@ def model(dbt, session):
         home_id = g["home_team_id"].iloc[0]
         game_type = "regular_season" if (game_id // 10000) % 100 == 2 else "playoffs"
         game_end = int(g["time_seconds"].max())
+        # a shootout game lasts 65 minutes: its game-end event is in the shootout, left out above
+        if game_type == "regular_season" and g["last_period_type"].iloc[0] == "SO":
+            game_end = 3900
         fetched_at = g["fetched_at"].max()                          # copied on each segment
 
         game_events = []
