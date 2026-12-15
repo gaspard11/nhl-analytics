@@ -42,7 +42,7 @@ def simulate_game(events, game_type, game_end):
         side = penalty['side']
         penalty_box[side]['effective'].remove(penalty)
         # expired or ended by a goal: record it (4v4 coincidental minors never create a PP)
-        if not penalty.get('coincidental'):
+        if not penalty.get('coincidental') and not penalty.get('offset'):
             served.append((side, penalty['starting'], events[i]['time_seconds']))
         if penalty.get('next'):
             add_penalty_to_box(penalty['next'])
@@ -98,6 +98,11 @@ def simulate_game(events, game_type, game_end):
 
             kept_minors = total_minors_home[len(total_minors_away):] + total_minors_away[len(total_minors_home):]
             kept_majors = majors_home[len(majors_away):] + majors_away[len(majors_home):]
+            for side in ('home', 'away'):
+                majors_against = [p for p in kept_majors if p['side'] != side]
+                minors = [p for p in kept_minors if p['side'] == side]
+                for p in minors[:len(majors_against)]:
+                    p['offset'] = True
             # cancelled penalties are served with substitution but stay on the clock
             cancelled_minors = min(len(total_minors_home), len(total_minors_away))
             cancelled_majors = min(len(majors_home), len(majors_away))
@@ -176,7 +181,7 @@ def simulate_game(events, game_type, game_end):
         # official stats: a PP goal during a major that keeps going is a new PP opportunity
         # (checked after the release: a minor ended by the goal doesn't count)
         still_pp = len(penalty_box[release_side]['effective']) > len(penalty_box[event['side']]['effective'])
-        if still_pp and any(p['kind'] == 'major' for p in penalty_box[release_side]['effective']):
+        if still_pp and not (candidates and pp) and any(p['kind'] == 'major' for p in penalty_box[release_side]['effective']):
             extra.append((event['side'], event['time_seconds']))
 
 
@@ -241,7 +246,7 @@ def simulate_game(events, game_type, game_end):
     # penalties still in the box when the game ends (the waiting ones never started)
     for side in ('home', 'away'):
         for p in penalty_box[side]['effective']:
-            if not p.get('coincidental'):
+            if not p.get('coincidental') and not p.get('offset'):
                 served.append((side, p['starting'], game_end))
 
     return changes, served, extra
