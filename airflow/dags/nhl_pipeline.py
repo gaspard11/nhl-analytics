@@ -9,11 +9,13 @@ Scheduled runs load the previous day and the day before, to include the games th
 game_date = YYYY-MM-DD: staging keeps only the latest load of each game, so reloading is safe.
 
 The DAG runs on a GCP VM that is only up around the scheduled run: an instance schedule starts
-it at 06:00 UTC and the last task, stop_vm, shuts it down.
+it at 06:00 UTC and the last task, stop_vm, shuts it down. On the local Airflow it has no schedule and
+only runs when triggered (NHL_MANUAL_ONLY in docker-compose.yaml).
 """
 
 from datetime import datetime, timedelta
 import json
+import os
 
 import requests
 from airflow.decorators import dag, task
@@ -27,6 +29,10 @@ from airflow.providers.snowflake.hooks.snowflake import SnowflakeHook
 SNOWFLAKE_CONN_ID = "snowflake_conn_25"
 DBT_CLOUD_CONN_ID = "dbt_conn_gas25"
 DBT_CLOUD_JOB_ID = 70506183143612  # production job
+
+# 06:15 UTC, 15 minutes after the VM's instance schedule starts it. None on the local Airflow, which would
+# otherwise run the daily load as soon as it is started
+SCHEDULE = None if os.environ.get("NHL_MANUAL_ONLY") == "true" else "15 6 * * *"
 
 GCE_METADATA_URL = "http://169.254.169.254/computeMetadata/v1"
 
@@ -46,7 +52,7 @@ def insert_raw_payload(table, payload):
 
 @dag(
     dag_id="nhl_raw_pipeline",
-    schedule="15 6 * * *",  # 06:15 UTC, 15 minutes after the VM's instance schedule starts it
+    schedule=SCHEDULE,
     start_date=datetime(2026, 1, 1),
     catchup=False,
     tags=["nhl", "learning"],
