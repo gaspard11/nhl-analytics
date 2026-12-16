@@ -48,9 +48,10 @@ def pressure_events(game_events):
 
 
 def momentum_minutes(periods, game_events):
-    """One row per minute of the game: START and END in seconds, WINDOW_START, the points of each team
+    """One dict per minute of the game: START and END in seconds, WINDOW_START, the points of each team
     (HOME, AWAY), the count of each kind of event ("HOME CLOSE"...), and the LEVEL of the team ahead
-    with its SIDE, both None when neither is pressing. periods: timeline.timeline_periods."""
+    with its SIDE, both None when neither is pressing. periods: timeline.timeline_periods.
+    Not a DataFrame: pandas 3 would turn the None into NaN."""
     events = pressure_events(game_events)
     rows = []
     for number, period in enumerate(periods.itertuples(), start=1):
@@ -75,7 +76,7 @@ def momentum_minutes(periods, game_events):
             row["LEVEL"] = next((name for least, name, _ in reversed(LEVELS) if gap >= least), None)
             row["SIDE"] = None if row["LEVEL"] is None else "HOME" if row["HOME"] > row["AWAY"] else "AWAY"
             rows.append(row)
-    return pd.DataFrame(rows)
+    return rows
 
 
 def momentum_help():

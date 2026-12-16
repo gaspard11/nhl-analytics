@@ -277,7 +277,7 @@ def momentum_pieces(game, periods, game_events):
             "SCORE": both(minute, ""),
             **{kind: both(minute, kind) for kind, *_ in POINTS},
         }
-        for minute in momentum_minutes(periods, game_events).to_dict("records")
+        for minute in momentum_minutes(periods, game_events)
     ])
 
 
