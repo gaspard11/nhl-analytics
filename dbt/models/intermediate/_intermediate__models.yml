@@ -288,6 +288,9 @@ models:
           `gw_goals`: game-winning goals (is_game_winning_goal in int_goals_situations).
           `faceoffs_won`, `faceoffs_lost`: faceoffs won and lost by the player (the winner and the loser
           of each `faceoff` event).
+          `hits`, `blocked-shots`, `giveaways`, `takeaways`: events of that type made by the player (the
+          hitter, the blocker...), shootout excluded. `number_of_shifts`: shifts in the game. These five are
+          only used by the box scores, fct_skater_stats doesn't accumulate them.
         data_tests:
           - not_null
           - accepted_values:
@@ -331,6 +334,9 @@ models:
       - name: stat_name
         description: >
           `saves`: shots on goal stopped. `goals_against`: goals allowed with the goalie in net.
+          `ev_goal_against`, `pp_goal_against`, `sh_goal_against`, `ps_goal_against`: those goals split by
+          their strength_situation, from the scoring team's side (a `pp_goal_against` was scored while the
+          goalie's team was short handed). Only used by the box scores.
           `shutout`: 1 when the goalie was the only one used by their team and the team allowed no goal,
           shootout excluded (so the loser of a game that is 0-0 until the shootout gets one too).
           `games_started`: 1 for the goalie in net at the opening faceoff (shift starting at 00:00 of

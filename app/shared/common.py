@@ -19,7 +19,7 @@ TEAM_COLORS_MAIN = {
     "Chicago Blackhawks": "#CF0A2C",
     "Colorado Avalanche": "#6F263D",
     "Columbus Blue Jackets": "#002654",
-    "Dallas Stars": "#006847",
+    "Dallas Stars": "#00843D",
     "Detroit Red Wings": "#CE1126",
     "Edmonton Oilers": "#FF4C00",
     "Florida Panthers": "#C8102E",
@@ -28,14 +28,14 @@ TEAM_COLORS_MAIN = {
     "Montréal Canadiens": "#AF1E2D",
     "Nashville Predators": "#FFB81C",
     "New Jersey Devils": "#CE1126",
-    "New York Islanders": "#00539B",
+    "New York Islanders": "#003087",
     "New York Rangers": "#0038A8",
     "Ottawa Senators": "#DA1A32",
     "Philadelphia Flyers": "#F74902",
     "Pittsburgh Penguins": "#FCB514",
     "San Jose Sharks": "#006D75",
     "Seattle Kraken": "#68A2B9",
-    "St. Louis Blues": "#002F87",
+    "St. Louis Blues": "#006AC6",
     "Tampa Bay Lightning": "#002868",
     "Toronto Maple Leafs": "#00205B",
     "Utah Mammoth": "#6CACE4",
@@ -83,7 +83,7 @@ TEAM_COLORS_SEC = {
     "Winnipeg Jets": "#A6192E",
 }
 
-TIED_COLOR = "#e6e6e6"  # timeline bar while the score is tied, and any team without a colour
+TIED_COLOR = "#f0f0f0"  # timeline bar while the score is tied, and any team without a colour
 CLOSE_COLORS = 130  # under this color_distance, two teams can't be told apart on a chart
 
 # Pairs under CLOSE_COLORS that still look different on a chart: Minnesota's forest green next to a
@@ -94,12 +94,20 @@ DISTINCT_PAIRS = {
     frozenset({"Minnesota Wild", "Tampa Bay Lightning"}),
 }
 
+# Teams that keep their main colour even away: the home team takes its secondary colour instead
+ALWAYS_MAIN = {"Los Angeles Kings"}
+
+
+def hex_to_rgb(color):
+    """"#RRGGBB" -> its red, green and blue, from 0 to 255."""
+    return [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+
 
 def color_distance(color_1, color_2):
     """How different two "#RRGGBB" colours look: 0 when identical, 765 from black to white.
     This is the "redmean" formula, an RGB distance weighted to be closer to what the eye sees."""
-    red_1, green_1, blue_1 = (int(color_1[i:i + 2], 16) for i in (1, 3, 5))
-    red_2, green_2, blue_2 = (int(color_2[i:i + 2], 16) for i in (1, 3, 5))
+    red_1, green_1, blue_1 = hex_to_rgb(color_1)
+    red_2, green_2, blue_2 = hex_to_rgb(color_2)
     mean_red = (red_1 + red_2) / 2
     return (
         (2 + mean_red / 256) * (red_1 - red_2) ** 2
@@ -110,13 +118,16 @@ def color_distance(color_1, color_2):
 
 def game_colors(home_team, away_team):
     """(home colour, away colour) for the charts of one game: their main colours, except that the
-    away team takes its secondary colour when the two are too close, unless the pair is in
-    DISTINCT_PAIRS."""
+    away team takes its secondary colour when the two are too close (the home team does if the away
+    team is in ALWAYS_MAIN), unless the pair is in DISTINCT_PAIRS."""
     home_color = TEAM_COLORS_MAIN.get(home_team, TIED_COLOR)
     away_color = TEAM_COLORS_MAIN.get(away_team, TIED_COLOR)
     too_close = color_distance(home_color, away_color) < CLOSE_COLORS
     if too_close and frozenset({home_team, away_team}) not in DISTINCT_PAIRS:
-        away_color = TEAM_COLORS_SEC.get(away_team, away_color)
+        if away_team in ALWAYS_MAIN:
+            home_color = TEAM_COLORS_SEC.get(home_team, home_color)
+        else:
+            away_color = TEAM_COLORS_SEC.get(away_team, away_color)
     return home_color, away_color
 
 
@@ -126,9 +137,21 @@ def display_season(season):
     return f"{season[:4]} - {season[4:]}"
 
 
+def clock(seconds):
+    """7192 -> "119:52"."""
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
 # ---------------------------------------------------------------------------
 # Snowflake
 # ---------------------------------------------------------------------------
+
+CLOSE_RANGE = 25  # feet from the middle of the net, which is 89 feet from centre ice
+# Condition on fct_games_events: a shot from close range. Not the blocked ones: their position is the
+# block's, not the shot's
+CLOSE_SHOT_SQL = f"""event_type in ('goal', 'shot-on-goal', 'missed-shot')
+                and zone_code = 'O'
+                and sqrt(power(89 - abs(x_coord), 2) + power(y_coord, 2)) <= {CLOSE_RANGE}"""
 
 
 @st.cache_resource
@@ -194,7 +217,7 @@ def run_query(sql):
 # ---------------------------------------------------------------------------
 
 def load_rankings():
-    """Daily standings of every team, for the Standings and Evolution pages."""
+    """Daily standings of every team."""
     return run_query(
         """
         select
@@ -202,6 +225,7 @@ def load_rankings():
             rankings.season,
             rankings.ranking,
             teams.logo_url,
+            teams.abbreviation,
             teams.name as team,
             teams.conference_name as conference,
             teams.division_name as division,
@@ -221,8 +245,7 @@ def load_rankings():
             rankings.shootout_record,
             rankings.last_10_record,
             rankings.last_10_results,
-            rankings.streak,
-            rankings.tie_rate::float as tie_rate
+            rankings.streak
         from fct_league_rankings as rankings
         inner join dim_teams as teams
             on rankings.team_id = teams.team_id
@@ -265,6 +288,11 @@ def group_picker(container, rankings, view):
     return group_column, group
 
 
+def in_group(rows, group_column, group):
+    """The rows of the group picked in group_picker, or all of them in the League view."""
+    return rows if group_column is None else rows[rows[group_column] == group]
+
+
 def date_picker(container, available_dates, key):
     """Date input limited to the season. Returns a date from available_dates: a day without data
     (no game that day) falls back to the last date before it.
@@ -279,3 +307,37 @@ def date_picker(container, available_dates, key):
     )
     date_i = season_dates.searchsorted(pd.Timestamp(picked_date), side="right") - 1
     return available_dates[date_i]
+
+
+def ranking_controls():
+    """The row of controls of the pages on the standings: season, date, view and group.
+    Returns the rankings of the season, the date, and the group column and group (see group_picker)."""
+    rankings = load_rankings()
+    season_col, date_col, view_col, group_col = st.columns([2, 2, 3, 4], vertical_alignment="bottom")
+    season = season_picker(season_col, rankings["SEASON"].unique())
+    season_rankings = rankings[rankings["SEASON"] == season]
+    date = date_picker(date_col, sorted(season_rankings["RANKING_DATE"].unique()), key=f"date_{season}")
+    return season_rankings, date, *group_picker(group_col, season_rankings, view_picker(view_col))
+
+
+def checkboxes_with_all(container, labels, key):
+    """A checkbox per option, ticked at first, after an "All" one that ticks or unticks them all.
+    labels: {option: label}. key: start of the widgets' keys. Returns the options ticked."""
+    keys = {option: f"{key}_{option}" for option in labels}
+    all_key = f"{key}_all"
+    for widget_key in [*keys.values(), all_key]:
+        st.session_state.setdefault(widget_key, True)
+
+    def tick_all():
+        for widget_key in keys.values():
+            st.session_state[widget_key] = st.session_state[all_key]
+
+    def tick_one():
+        # "All" stays ticked only while every option is
+        st.session_state[all_key] = all(st.session_state[widget_key] for widget_key in keys.values())
+
+    container.checkbox("All", key=all_key, on_change=tick_all)
+    return [
+        option for option, label in labels.items()
+        if container.checkbox(label, key=keys[option], on_change=tick_one)
+    ]

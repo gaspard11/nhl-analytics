@@ -3,7 +3,7 @@
 Drawn with AG Grid (streamlit-aggrid) rather than st.dataframe: st.dataframe sorts in the browser
 without telling Python, so a highlight or a rank can't follow a click. Here the sort, the highlight
 and the rank all happen in the browser, in the JavaScript below (ours, hence allow_unsafe_jscode).
-Used by the Standings and Player stats pages.
+Used by the Standings and Player stats pages, and the box score of the Games page.
 """
 
 from st_aggrid import AgGrid, JsCode
@@ -91,6 +91,35 @@ NUMBER_COLUMN = {"type": "numericColumn", "sortingOrder": ["desc", "asc"], "flex
 TEXT_COLUMN = {"sortingOrder": ["asc", "desc"], "flex": 2, "minWidth": 120}
 UNSORTABLE = {"sortable": False}
 
+# Narrower than the default number column, for tables with many stats (Player stats page, box score).
+# A table wider than the screen scrolls sideways
+STAT_COLUMN = {**NUMBER_COLUMN, "minWidth": 58}
+
+
+def stat_column(field, header, tooltip, **options):
+    """Column definition of a stat. options: more AG Grid settings, like valueFormatter or minWidth."""
+    return {"field": field, "headerName": header, "headerTooltip": tooltip, **STAT_COLUMN, **options}
+
+
+def value_format(expression):
+    """Formatter showing a JavaScript expression of params.value, and nothing for a null."""
+    return JsCode(f"function(params) {{ return params.value == null ? '' : {expression}; }}")
+
+
+# Values as nhl.com shows them, shared by the Player stats page and the box score: time on ice
+# 1234:56 (or 21:34 per game), save % .915, shooting % and faceoff % 12.5, +/- with its sign. The
+# marts store them unrounded: rounding happens only here. Empty when the value is null
+TOI_FORMAT = JsCode("""
+function(params) {
+    if (params.value == null) return '';
+    const seconds = Math.round(params.value);
+    return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+""")
+SAVE_PCT_FORMAT = value_format("params.value.toFixed(3).replace(/^0/, '')")
+PERCENT_FORMAT = value_format("(100 * params.value).toFixed(1)")
+PLUS_MINUS_FORMAT = value_format("params.value > 0 ? '+' + params.value : String(params.value)")
+
 
 def image_column(width, image_height):
     """Column definition parts for an image cell, centred."""
@@ -122,7 +151,8 @@ def sortable_table(data, column_defs, row_height, key, rank_column=False, max_he
         "loadThemeGoogleFonts": True,
     }
     AgGrid(
-        data.assign(RANK=None)[columns] if rank_column else data[columns],
+        # A copy, as AgGrid adds a column to it: on a slice, pandas warns (SettingWithCopyWarning)
+        (data.assign(RANK=None) if rank_column else data)[columns].copy(),
         gridOptions=grid_options,
         # Header + every row, so a short table shows in full; a long one scrolls inside itself
         height=min(HEADER_HEIGHT + len(data) * row_height + 3, max_height),

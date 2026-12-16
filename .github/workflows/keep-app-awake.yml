@@ -1,6 +1,6 @@
 # Visits the Streamlit app every 8 hours, so it never reaches the 12 hours without traffic after which
 # Community Cloud puts it to sleep. The 08:10 UTC run comes right after the app's daily cache refresh
-# (REFRESH_HOUR_UTC = 8 in app/common.py), so the day's queries are cached before the first visitor.
+# (REFRESH_HOUR_UTC = 8 in app/shared/common.py), so the day's queries are cached before the first visitor.
 #
 # Needs a repository variable APP_URL (Settings > Secrets and variables > Actions > Variables),
 # e.g. https://<your-app>.streamlit.app
