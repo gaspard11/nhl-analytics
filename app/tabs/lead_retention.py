@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from common import date_picker, load_rankings, run_query, season_picker
+from shared.common import date_picker, load_rankings, run_query, season_picker
 
 
 FONT_SIZE = 14  # pixels, of everything but the menus: the size Streamlit uses for its labels and tables
@@ -23,13 +23,10 @@ st.html(f"""<style>
 .st-key-logic_text {{ margin-bottom: {FONT_SIZE * 1.35}px; }}
 </style>""")
 
-WHOLE_GAME = "Whole game"
-THIRD_PERIOD = "3rd period"
-
 # What X counts in each view: the column of LEADING_TIME_SQL and the axis title
 VIEWS = {
-    WHOLE_GAME: ("LEADING_TIME", "Minutes in the lead per game"),
-    THIRD_PERIOD: ("LEADING_TIME_3RD", "Minutes in the lead in the 3rd per game"),
+    "Whole game": ("LEADING_TIME", "Minutes in the lead per game"),
+    "3rd period": ("LEADING_TIME_3RD", "Minutes in the lead in the 3rd per game"),
 }
 
 LOGIC_TEXT = """
@@ -68,11 +65,9 @@ def hours_and_minutes(seconds):
     return f"{hours} h {minutes:02d} min"
 
 
-def axis_domain(values, line=None):
-    """The teams, and the line of this axis if any, with a margin on each side."""
+def axis_domain(values):
+    """The teams, with a margin on each side."""
     low, high = values.min(), values.max()
-    if line is not None:
-        low, high = min(low, line), max(high, line)
     margin = (high - low) * AXIS_MARGIN
     return [low - margin, high + margin]
 
@@ -81,33 +76,28 @@ def lead_chart(teams, trend, x_title):
     """One logo per team and the red line of the league trend. The axes follow the selected date, so
     that the teams stay spread out from the first weeks to the end of the season."""
     # In both layers, so that the red line doesn't stretch the axes
-    x = alt.X(
-        "X:Q", title=x_title,
-        scale=alt.Scale(domain=axis_domain(teams["X"]), nice=False),
-    )
+    x = alt.X("X:Q", title=x_title, scale=alt.Scale(domain=axis_domain(teams["X"]), nice=False))
     y = alt.Y(
         "Y:Q", title="Points per game", axis=alt.Axis(format=".2f"),
         scale=alt.Scale(domain=axis_domain(teams["Y"]), nice=False),
     )
 
-    layers = [
-        alt.Chart(pd.DataFrame({"X": [LOW, HIGH], "Y": [trend(LOW), trend(HIGH)]})).mark_line(
-            color="red", clip=True, tooltip=None,
-        ).encode(x=x, y=y),
-        alt.Chart(teams).mark_image(width=LOGO_SIZE, height=LOGO_SIZE).encode(
-            x=x, y=y, url="LOGO_URL:N",
-            tooltip=[
-                alt.Tooltip("TEAM:N", title="Team"),
-                alt.Tooltip("Y:Q", title="Points per game", format=".2f"),
-                alt.Tooltip("X:Q", title=x_title, format=".1f"),
-                alt.Tooltip("POINTS:Q", title="Points"),
-                alt.Tooltip("LEADING_TIME_LABEL:N", title="Leading time"),
-                alt.Tooltip("GAMES_PLAYED:Q", title="Games played"),
-            ],
-        ),
-    ]
+    line = alt.Chart(pd.DataFrame({"X": [LOW, HIGH], "Y": [trend(LOW), trend(HIGH)]})).mark_line(
+        color="red", clip=True, tooltip=None,
+    ).encode(x=x, y=y)
+    logos = alt.Chart(teams).mark_image(width=LOGO_SIZE, height=LOGO_SIZE).encode(
+        x=x, y=y, url="LOGO_URL:N",
+        tooltip=[
+            alt.Tooltip("TEAM:N", title="Team"),
+            alt.Tooltip("Y:Q", title="Points per game", format=".2f"),
+            alt.Tooltip("X:Q", title=x_title, format=".1f"),
+            alt.Tooltip("POINTS:Q", title="Points"),
+            alt.Tooltip("LEADING_TIME_LABEL:N", title="Leading time"),
+            alt.Tooltip("GAMES_PLAYED:Q", title="Games played"),
+        ],
+    )
     st.altair_chart(
-        alt.layer(*layers).properties(height=BLOCK_HEIGHT)
+        (line + logos).properties(height=BLOCK_HEIGHT)
         .configure_axis(labelFontSize=FONT_SIZE, titleFontSize=FONT_SIZE),
         width="stretch",
     )
@@ -121,9 +111,8 @@ def lead_table(teams):
         "Y": st.column_config.NumberColumn("Pts / game", format="%.2f", width=80),
         "X": st.column_config.NumberColumn("Lead min / game", format="%.1f", width=110),
     }
-    table = teams.sort_values("Y", ascending=False)[list(column_config)]
     st.dataframe(
-        table,
+        teams.sort_values("Y", ascending=False)[list(column_config)],
         hide_index=True,
         height=BLOCK_HEIGHT,
         width="stretch",
@@ -154,15 +143,12 @@ def lead_view(day_rankings, view):
         return
 
     # Straight line through the teams that have played: points per game = intercept + slope x minutes
-    slope, intercept = np.polyfit(played["X"], played["Y"], 1)
-
-    def trend(minutes):
-        return intercept + slope * minutes
+    trend = np.poly1d(np.polyfit(played["X"], played["Y"], 1))
     st.container(key="logic_text").markdown(LOGIC_TEXT)
     # The table needs its full width to show the labels
     chart_col, table_col = st.columns([5, 6])
     with chart_col:
-        lead_chart(teams[teams["X"].notna()], trend, x_title)
+        lead_chart(played, trend, x_title)
     with table_col:
         lead_table(teams)
 
@@ -180,7 +166,7 @@ season_rankings = rankings[rankings["SEASON"] == selected_season]
 # Not before the first game: no team has a rate yet
 available_dates = sorted(season_rankings.loc[season_rankings["GAMES_PLAYED"] > 0, "RANKING_DATE"].unique())
 selected_date = date_picker(date_col, available_dates, key=f"date_{selected_season}")
-selected_view = view_col.segmented_control("Time in the lead", list(VIEWS), default=WHOLE_GAME, required=True, width="stretch")
+selected_view = view_col.segmented_control("Time in the lead", list(VIEWS), default="Whole game", required=True, width="stretch")
 
 
 # ---------------------------------------------------------------------------

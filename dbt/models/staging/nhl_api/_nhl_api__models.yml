@@ -129,7 +129,7 @@ models:
     description: >
       One row per shift of a player in a game, from the latest load of each game in GAMES_SHIFTS_RAW.
       Only the real shifts are kept (typeCode 517): the goal rows of the shift chart (typeCode 505)
-      are left out. Shootouts have no shifts. Checked by the singular tests assert_overlapping_shifts
+      are left out, and a shift sent twice with the same times is kept once. Shootouts have no shifts. Checked by the singular tests assert_overlapping_shifts
       and assert_shift_teams_are_correct (shift_number isn't tested as unique: the API starts it again
       in overtime).
     columns:
@@ -155,8 +155,6 @@ models:
               arguments:
                 values: [1, 2, 3, 4]
                 quote: false
-      - name: shift_id
-        description: Id of the shift in the NHL API. Null for the games rebuilt from the HTML reports.
       - name: start_time
         description: Time elapsed in the period when the player went on the ice, as `MM:SS`.
       - name: end_time

@@ -40,7 +40,7 @@ I tried to keep the project as cheap as possible while still learning tools that
 
 **Snowflake.** The warehouse is the hardest part to make cheap. As said above, a warehouse is not needed for a project this size, but learning one was the point. So I use Snowflake free trials and change account every month. I know it is clunky, but it saves money, and setting up the account and the connections again is a good repetition exercise.
 
-**Keeping the app awake.** On the free plan, Streamlit puts an app to sleep after 12 hours without a visit. The next visitor then lands on a "this app has gone to sleep" page and has to wait a minute for it to start, which is not great when the link is in a CV. Waking up also empties the app's cache, so every page queries Snowflake again. A scheduled GitHub Actions workflow opens every page of the app in a headless browser three times a day (00:10, 08:10 and 16:10 UTC), so it never reaches 12 hours without traffic. A simple ping would not be enough: Streamlit only counts a visit when a browser actually renders the page. The 08:10 run comes right after the daily cache refresh, so it also loads the day's data into the cache before the first real visitor.
+**Keeping the app awake.** On the free plan, Streamlit puts an app to sleep after 12 hours without a visit. The next visitor then lands on a "this app has gone to sleep" page and has to wait a minute for it to start, which is not great when the link is in a CV. Waking up also empties the app's cache, so every page queries Snowflake again. A scheduled GitHub Actions workflow opens the pages of the app in a headless browser three times a day (00:10, 08:10 and 16:10 UTC), so it never reaches 12 hours without traffic. A simple ping would not be enough: Streamlit only counts a visit when a browser actually renders the page. The 08:10 run comes right after the daily cache refresh, so it also loads the day's data into the cache before the first real visitor.
 
 ## Disclaimer on AI usage
 
@@ -48,7 +48,7 @@ This project could almost entirely have been vibe coded. The DAG, the dbt models
 
 * **dbt.** I wrote the models, macros and tests myself. I then asked Claude Code to audit the project and recommend how to make it more professional and closer to dbt best practices. I let it do the clean up: renaming files and columns to follow naming conventions, adding comments, and filling the YAML files with descriptions of the models and columns.
 * **Airflow.** I wrote the DAG myself, with Claude on the side as a teacher and to help me debug. The only task Claude Code wrote entirely is `stop_vm`, which shuts down the VM Airflow runs on, a part I knew very little about.
-* **Streamlit.** I wrote all the charts myself, again with Claude as a teacher when the documentation was not enough. Claude Code wrote these parts entirely: the CSS that draws the goal type "pills" in `games.py`, the buttons that highlight teams on the Evolution page in `evolution.py`, the logos placed side by side when teams share a point on that chart, and the general styling, which I had not paid much attention to while building the charts. It also reorganised the code and added comments.
+* **Streamlit.** I wrote all the charts myself, again with Claude as a teacher when the documentation was not enough. Claude Code wrote these parts entirely: the CSS that draws the goal type "pills" in `game_details/timeline.py`, the buttons that highlight teams on the Evolution page in `tabs/evolution.py`, the logos placed side by side when teams share a point on that chart, and the general styling, which I had not paid much attention to while building the charts. It also reorganised the code and added comments.
 * **GCP VM setup.** I relied on Claude heavily here, as I had very little knowledge of it, and mostly ran the commands it recommended.
 * **Keeping the app awake.** This part was written entirely by Claude Code: the GitHub Actions workflow and the Playwright script that visits the app to keep it awake.
 * **README files.** I wrote most of the text in the README files myself, but I let Claude Code write the lists describing the steps and models, the lineage diagrams, tables and the formatting.
@@ -62,10 +62,10 @@ NHL API
 Snowflake  NHL_RAW.RAW          raw JSON, append only
    │   (dbt Cloud production job, triggered by Airflow)
    ▼
-Snowflake  NHL_ANALYTICS.MARTS  standings, games, play by play, shifts, game stats, skater and goalie stats, team travel
+Snowflake  NHL_ANALYTICS.MARTS  standings, games, play by play, shifts, box scores, linemates, skater and goalie stats, team travel
    │
    ▼
-Streamlit app                   games, standings, evolution, player stats, lead retention
+Streamlit app                   games, standings, evolution, player stats, lead retention, power play, penalty kill
 ```
 
 A normal day:
@@ -77,13 +77,13 @@ A normal day:
 | right after | The DAG loads the raw data, triggers the dbt Cloud job, waits for it, then shuts the VM down. The whole run takes less than half an hour. |
 | 07:00 | Backup: the instance schedule stops the VM if it is still running. |
 | 08:00 | The Streamlit app drops its cache and reads the new data. |
-| 08:10 | GitHub Actions opens every page of the app, which keeps it awake and loads the new data into its cache. It visits again at 16:10 and 00:10. |
+| 08:10 | GitHub Actions opens the pages of the app, which keeps it awake and loads the new data into its cache. It visits again at 16:10 and 00:10. |
 
 ## Airflow
 
 The DAG lives in [`airflow/dags/nhl_pipeline.py`](airflow/dags/nhl_pipeline.py). Each run:
 
-1. Calls the NHL stats API for the finished regular season games of each date to load (one mapped task per date).
+1. Reads the NHL schedule for the regular season games of each date to load, then calls the stats API for each of those games (one mapped task per date).
 2. Fetches the play by play and the shift chart of every game (one mapped task per game).
 3. Loads everything into `NHL_RAW.RAW`: `GAMES_RAW`, `GAMES_PBP_RAW` and `GAMES_SHIFTS_RAW`. The play by play also holds each game's rosters, which is where the player names and teams come from. The inserts only start once all the API calls are done, so the warehouse is up for a few seconds.
 4. Triggers the dbt Cloud production job and waits for it to finish. On a day without games, dbt is skipped.
@@ -91,9 +91,13 @@ The DAG lives in [`airflow/dags/nhl_pipeline.py`](airflow/dags/nhl_pipeline.py).
 
 The DAG takes the date to load as a parameter. Scheduled runs load the day before, plus the day before that again, so a game that was not finished at the previous run is picked up. A run triggered with a date loads only that date, so any past date can be loaded again, which is how I backfilled earlier games. Loading the same date twice does no harm, because dbt staging models only keep the latest load of each game.
 
+Step 1 used to be a single call: the stats API gave all the games of a date. In December 2026 it stopped filtering games by date or by season, and now only answers for one game id at a time. So the DAG takes the game ids from the schedule, reads each game by its id, and puts the answers back together in the same format as before. Nothing had to change in `GAMES_RAW` or in dbt.
+
 The NHL sometimes publishes a shift chart a while after the game ends. An empty shift chart isn't loaded, and since every run reloads the day before, it is picked up the next morning.
 
-The past shifts were loaded by a one-off DAG, `backfill_shifts_from_html`, from the NHL's HTML time on ice reports rather than from the API, which had missing, duplicated and misplaced shifts (see the [dbt README](dbt/README.md#shifts-fct_games_shifts)). It is started by hand and only loads the games missing from `GAMES_SHIFTS_RAW`, so it also repairs a game the API got wrong: delete that game's rows, then trigger it.
+The past shifts were loaded by a one-off DAG, `backfill_shifts_from_html`, from the NHL's HTML time on ice reports rather than from the API, which had missing, duplicated and misplaced shifts (see the [dbt README](dbt/README.md#shifts-fct_games_shifts)). It is started by hand and only loads the games missing from `GAMES_SHIFTS_RAW`, so it also repairs a game the API got wrong: delete that game's rows, then trigger it. It finds the games of a season in the schedule too, one week at a time.
+
+Another DAG started by hand, `transfer_raw_files`, moves the raw data to a new Snowflake account, since I change account every month (see [Tool choices and cost](#tool-choices-and-cost)). It uploads the three raw tables, exported as CSV files from the old account, and loads each one with a single `COPY INTO`, which is much faster than inserting the games one by one. The CSV files are not in the repo.
 
 Snowflake and dbt Cloud are reached through two Airflow connections (`snowflake_conn_25` and `dbt_conn_gas25`), created on the VM and not stored in the repo.
 
@@ -124,8 +128,10 @@ Airflow, dbt and the app each have their own Snowflake user, and they all share 
 The dbt project is in [`dbt/`](dbt) and runs in dbt Cloud. It goes from raw JSON to:
 
 * `fct_league_rankings`: the standings of every team on every day of the season, with all the NHL tie breakers, including head to head results between tied teams.
-* `fct_skater_stats`, `fct_goalie_stats`: the season to date stats of every skater (games played, time on ice, goals, assists, points, penalty minutes, shots, even strength / power play / short handed splits, +/-) and every goalie (games played and started, time on ice, goals against, saves, shutouts, wins, losses, OT losses, goals against average, save percentage), per day.
+* `fct_skater_stats`, `fct_goalie_stats`: the season to date stats of every skater (games played, time on ice, goals, assists, points, penalty minutes, shots, even strength / power play / short handed splits, overtime and game-winning goals, faceoffs, +/-) and every goalie (games played and started, time on ice, goals against, saves, shutouts, wins, losses, OT losses, goals against average, save percentage), per day.
 * `fct_games_stats`: each team's stats for each game (shots, faceoffs, hits, power play...).
+* `fct_games_box_score_skaters`, `fct_games_box_score_goalies`: each player's stats for each game.
+* `fct_games_skater_linemates`, `fct_games_skater_matchups`: how long each pair of teammates, and each pair of opponents, was on the ice at the same time, by period and by situation (even strength or power play).
 * `fct_games_pp_segments`: every game cut into segments of constant strength, with the official power play opportunities. This one is a Python model, because it has to replay the penalty box event by event.
 * `fct_games_leading_segments`: every game cut into stretches with the same team leading, or tied.
 * `fct_games`, `fct_goals`, `fct_games_events`, `fct_game_rosters`, `fct_games_shifts`, `dim_players`, `dim_teams`, `fct_team_travel`.
@@ -136,20 +142,37 @@ Models, tests and the incremental logic are documented in [`dbt/README.md`](dbt/
 
 ## Streamlit app
 
-The app is in [`app/`](app). It has five pages, switched from a navigation bar at the top. The charts are made with Altair and the tables with Streamlit's own dataframes. Every page has a season and a date picker, so you can go back to any day of a season and see things as they were that day.
+The app is in [`app/`](app). It has seven pages, switched from a navigation bar at the top. The charts are made with Altair and most tables with AG Grid. Every page has a season and a date picker, so you can go back to any day of a season and see things as they were that day.
 
 ### Games
 
 This is the page I spent the most time on. It shows the last 7 days of games up to the chosen date, newest first, with a Load more button for older ones, and can be filtered on one team. Each game is a card that reads away @ home, with the two logos and the score. The winner's score is in bold, with `OT` or `SO` next to it when the game went past regulation.
 
-Opening a game shows the timeline, then a chart and a log side by side, each with a menu to switch what it shows.
+Each card has three buttons: Show details, Show shift chart and Show linemate/matchup matrix. The timeline is on top whichever one is open. The shift chart is long, so opening it closes the details.
 
-* **Timeline**: one bar for the whole game, cut by period, in the colour of the team leading at that moment (grey when the score is tied). Each goal is the logo of the team that scored it, above the bar for the home team and below for the away team. Hovering over a goal shows the scorer's headshot, the assists, the score after the goal and the type of goal. In overtime the bar stops at the winning goal, and a shootout shows as one last goal for the winner.
-* **Stats** (chart, shown first): the two teams face to face. Each stat has its two values and a bar split by each team's share: shots on goal, faceoffs, power play %, penalty minutes, hits, blocked shots, giveaways and takeaways. Faceoffs also show the count, like `47% (27/57)`, and the power play shows goals over opportunities.
-* **Points** (chart): one bar per player who scored or assisted, in the team's colour, goals in full colour and assists lighter, with the player's headshot at the end of the bar.
-* **Goals** (log, shown first): every goal, period by period, with the scorer, the assists, the score, the time and the situation: power play, short handed, empty net, extra attacker, penalty shot or even strength, with the number of skaters on each side (`5 on 4`). A goal can be two of those at once, like a power play goal into an empty net.
-* **Play by play** (log): every event of the game, period by period, with the team, a headshot, the players involved and the situation. Goals are highlighted, and whistles and period ends are thin lines between the events. It can be filtered on the event type, the team and the period.
-* **Rosters** (log): the two teams side by side, with their forwards, defensemen and goalies, each with their sweater number, headshot and position.
+**Timeline.** One bar for the whole game, cut by period. Each goal is the logo of the team that scored it, above the bar for the home team and below for the away team. Hovering over a goal shows the scorer's headshot, the assists, the score after the goal and the type of goal. In overtime the bar stops at the winning goal, and a shootout shows as one last goal for the winner. A menu switches what the bar is coloured by, with a legend under it:
+
+* **Leading team**: the colour of the team leading at that moment, grey when the score is tied.
+* **Manpower**: the colour of the team on the power play, with a different look for 5 on 4, 5 on 3 and 4 on 3, dark grey at 4 on 4 and light grey at even strength. Each penalty is a small logo of the team that took it, next to the bar. Hovering over it shows the player, the reason, who drew it and its outcome.
+
+**Details.** The team stats are on the right, and a menu on the left switches between four logs:
+
+* **Goals summary** (shown first): every goal, period by period, with the scorer, the assists, the score, the time and the situation: power play, short handed, empty net, extra attacker, penalty shot or even strength, with the number of skaters on each side (`5 on 4`). A goal can be two of those at once, like a power play goal into an empty net.
+* **Penalties summary**: every penalty, period by period, with the player, the type, the length, the reason, who drew it, who served it, the manpower it led to (like `4 on 4 → PP TOR · 5 on 4`) and its outcome: killed, power play goal, or a 5 on 3 goal when another penalty running at the same time got the goal.
+* **Play-by-play**: every event of the game, period by period, with the team, a headshot, the players involved and the situation. Goals are highlighted, and whistles and period ends are thin lines between the events. It can be filtered on the event type, the team and the period.
+* **Box score**: one team at a time, with forwards, defensemen and goalies in separate tables. Clicking a column header sorts the table by that column and highlights it, and every header explains its column when hovered. Skaters have their goals, assists, points, +/-, penalty minutes, time on ice, shifts, power play goals, shots, blocked shots, hits, giveaways, takeaways and faceoff %. Goalies have their shots against, saves, goals against (with the even strength, power play, short handed and penalty shot splits), save % and time on ice.
+
+The stats on the right put the two teams face to face, away team on the left as in the score. Each stat has its two values and a bar split by each team's share: shots on goal, faceoffs, power play %, penalty minutes, hits, blocked shots, giveaways and takeaways. Faceoffs also show the count, like `47% (27/57)`, and the power play shows goals over opportunities.
+
+**Shift chart.** One line per player, coloured while they are on the ice, right under the timeline and lined up with it:
+
+* The home team is on top. In each team, the skaters are in the order they first went on the ice, so the starters come first, and the goalies are at the bottom. Hovering over a shift shows its period, times and length.
+* Each goal is a grey line through the whole chart, with the logo of the scoring team.
+* Icons on a player's line show what they did and when: goals, assists, shots, missed and blocked shots, hits, faceoffs, giveaways, takeaways, penalties and saves. A checkbox shows or hides each type, and only goals, assists and penalties are ticked at first. Hovering over an icon names the other player of the play, like "Hit by …" or "Assisted by …". The icons are the SVG files of [`hockey-event-icons-svg/`](hockey-event-icons-svg).
+* Power plays are a see-through rectangle over each team's players: green for the team on the power play, red for the team killing the penalty, blue over both teams at 4 on 4. A checkbox hides them.
+* A player in the penalty box has a dashed red zone on their line for the length of the penalty.
+
+**Linemate and matchup matrices.** Three grids that show how long each pair of skaters was on the ice at the same time: the teammates of each team, then the players of one team against those of the other. The darker the cell, the more time together, and hovering over it gives the time and the share of each player's ice time. They can be filtered by situation (all, even strength, or one team's power play) and by period, and the players can be ordered by linemates, by number or by time on ice. Ordered by linemates, the lines and defensive pairs show up as blocks.
 
 Each team's colour comes from its logo. When the two teams of a game have colours too close to tell apart, the away team takes its secondary colour on that game's charts. The distance between two colours is computed with a formula weighted to be close to what the eye sees.
 
@@ -163,7 +186,12 @@ Each team's points above .500, game after game: points minus games played, so a 
 
 ### Player stats
 
-Players ranked by points, goals or assists on the chosen date, with their headshot and their team's logo, for the whole league, a conference or a division. The column the table is ranked by is highlighted. The team shown is the player's current team. A short table, like one division, shows in full, while the whole league scrolls inside the table: a table taller than about 32,000 pixels would show up blank in the browser.
+Skaters or goalies on the chosen date, with their headshot and their team's logo, for the whole league, a conference or a division. The columns are those of the nhl.com summary tables:
+
+* **Skaters**: games played, goals, assists, points, +/-, penalty minutes, points per game, even strength / power play / short handed goals and points, overtime goals, game-winning goals, shots, shooting %, time on ice per game and faceoff %.
+* **Goalies**: games played and started, wins, losses, overtime losses, shots against, saves, goals against, save %, goals against average, shutouts, time on ice, goals, assists, points and penalty minutes.
+
+Clicking a column header sorts the table by that column, highlights it and recomputes the rank. Skaters start sorted by points and goalies by goals against average. There is no minimum number of games, so a goalie with one good game can be first. Every header explains its column when hovered. The team shown is the player's current team. A short table, like one division, shows in full, while a long one scrolls inside itself.
 
 ### Lead retention
 
@@ -171,9 +199,19 @@ Which teams turn their time in the lead into points, from the start of the seaso
 
 The chart puts the minutes a team spends in the lead per game against its points per game (2 for a win, 1 for a loss in overtime or in a shootout). Overtime adds no time in the lead, as it ends on the first goal. The red line is the league trend, a straight line fitted through the teams on the chosen date: the points per game a team usually gets for its time in the lead. A team below it gets fewer points than its time in the lead suggests, so it lets its leads slip. A toggle switches between the time in the lead over the whole game and in the 3rd period only, where a lead is closest to becoming a win.
 
+### Power Play and Penalty Kill
+
+Two pages built the same way: the same power plays, seen from the team that has them or from the team that kills them. Both go from the start of the season up to the chosen date, for the whole league, a conference or a division, with one bar per team and a dashed line for the league average. There are three charts side by side, each with a menu to choose the number it shows:
+
+* **Success**: power play goals, power play % (or penalty kill %), or goals per minute of power play.
+* **Volume**: minutes or opportunities, in total or per game.
+* **Activity**: all shots, shots on goal, shots from close range (25 feet or less from the net), shorthanded goals, shooting % (or save %), power plays without any shot, time before the first shot, and first faceoff won. The counts can be shown in total, per minute or per opportunity.
+
+Checkboxes choose the strengths to count (5 on 4, 5 on 3, 4 on 3), and the bars of the first two charts are split by strength, except for the penalty kill %. The time and the opportunities come from `fct_games_pp_segments`, and the goals, shots and faceoffs from `fct_games_events`.
+
 ### Cache
 
-The data only changes once a day, so query results are cached until 08:00 UTC, after the morning load. Each query then runs once a day rather than on every visit, and the 08:10 keep-awake run triggers it before the first real visitor (see [Keeping the app awake](#tool-choices-and-cost)). The Games page loads the goals, play by play, rosters and stats of every game together, once a day, and shares them between all visitors, so opening a game doesn't run a query. The cache lives in the app's memory, so it is also emptied when the app restarts.
+The data only changes once a day, so query results are cached until 08:00 UTC, after the morning load. Each query then runs once a day rather than on every visit, and the 08:10 keep-awake run triggers it before the first real visitor (see [Keeping the app awake](#tool-choices-and-cost)). The Games page loads the goals, play by play, box scores and stats of every game together, once a day, and shares them between all visitors, so opening a game doesn't run a query. The shifts, power plays, linemates and matchups are too big for that, so they are only loaded for the days shown on the page, and the Load more button loads the next ones. The cache lives in the app's memory, so it is also emptied when the app restarts.
 
 ## Repository layout
 
@@ -182,6 +220,7 @@ airflow/
   dags/nhl_pipeline.py         the daily DAG
   dags/backfill_shifts_from_html.py
                                one-off load of the past shifts, from the HTML reports
+  dags/transfer_raw_files.py   one-off load of the raw tables into a new Snowflake account
   Dockerfile                   Airflow image with the Snowflake and dbt Cloud providers
   docker-compose.yaml          local Airflow (CeleryExecutor)
   docker-compose.vm.yaml       Airflow on the GCP VM (LocalExecutor)
@@ -192,12 +231,13 @@ dbt/
   README.md                    models, tests and the incremental logic in detail
 app/
   app.py                       entry point and navigation
-  games.py, game_details.py    Games page, and its game details (timeline, charts and logs)
-  standings.py                 Standings page
-  evolution.py                 Evolution page
-  player_stats.py              Player stats page
-  lead_retention.py            Lead retention page
-  common.py                    Snowflake access, daily cache, team colours, shared controls
+  tabs/                        the pages, one file each
+  game_details/                what the Games page shows when a game is opened, one file per part
+                               (timeline, shift chart, matrices, logs, box score, stats)
+  shared/                      what several pages use: Snowflake access, daily cache, team colours, controls,
+                               sortable tables, and the code of the Power Play and Penalty Kill pages
+  unused/                      pages and charts not shown for now
+hockey-event-icons-svg/        icons of the shift chart, one SVG file per event type
 scripts/
   replay_player_team_snapshot.py  one-off rebuild of the player team snapshot history
 .github/
@@ -212,7 +252,7 @@ Secrets are kept out of the repo: the `.env` file, the Snowflake private keys, `
 There is so much to do in terms of visualisation that this could go on forever. Some ideas for what comes next:
 
 * Team travel. The dbt model is already there (`fct_team_travel`): for every game, the arena a team comes from, the arena it plays in and the distance between the two. The next step is a page in the app with a map of each team's trips over the season, and a comparison of the teams: who travels the most, where, and whether the teams that travel more get worse results.
-* Goalies in the app. The stats are already in `fct_goalie_stats`, the app doesn't show them yet. Wins and losses aren't there either: the NHL gives the decision to the goalie in net when the winning team takes the lead for good, which needs its own model.
-* More advanced player stats, such as time on ice for skaters, which the shifts now make possible.
+* More special teams pages. Two are already started and hidden in `app/unused/`: one compares the teams at every strength, the other ranks them by avoidable penalties (too many men on the ice, puck over the glass).
+* More advanced player stats, built from the shifts and the linemates: which lines and pairs work best together, and who plays against whom.
 * Visualisations built from the puck coordinates given for each event, such as shot maps.
 * Machine learning to predict results, as [MoneyPuck](https://moneypuck.com) does.

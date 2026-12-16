@@ -341,8 +341,6 @@ models:
         description: Order of the shift among the player's shifts in the game (1, 2, 3...).
       - name: period
         description: Period of the shift (1-3 = regulation, 4 = overtime).
-      - name: shift_id
-        description: Id of the shift in the NHL API. Null for the games rebuilt from the HTML reports.
       - name: start_time
         description: Time elapsed in the period when the player went on the ice, as `MM:SS`.
       - name: end_time
@@ -440,6 +438,10 @@ models:
           Skaters on the ice when the goal was scored, scoring team first, e.g. `5 on 4`.
           Goalies are not counted, so a team with its goalie pulled shows 6 skaters.
           `Penalty shot` for a penalty shot goal (one shooter against the goalie).
+      - name: is_game_winning_goal
+        description: >
+          True for the goal that put the scoring team one ahead of the other team's final score. Exactly
+          one per game, none in a game decided in a shootout.
 
   - name: fct_games_events
     description: >
@@ -533,7 +535,8 @@ models:
       shootout. Python model: each game is replayed penalty by penalty with the NHL rules (coincidental
       penalties, double minors, goals ending minors, 3v3 overtime...), see simulate_game in
       fct_games_pp_segments.py. Pulled goalies are ignored (a 6v5 is not a power play). Incremental: the
-      games with newly loaded events are replayed in full (delete+insert on game_id).
+      games with newly loaded events are replayed in full (delete+insert on game_id). The singular test
+      assert_pp_segments_cover_the_game checks that the segments cover each game from start to end.
     data_tests:
       - dbt_utils.unique_combination_of_columns:
           arguments:
@@ -557,7 +560,9 @@ models:
         description: >
           Power-play opportunities credited to this segment, as the NHL counts them: each penalty served that
           gave the other team a man advantage, on the first power-play segment it overlaps, plus one after a
-          power-play goal during a major that keeps going. Sum by pp_team_id for a team's opportunities.
+          power-play goal during a major that keeps going, unless that goal ended a minor. Coincidental and
+          cancelled penalties don't count, nor does a minor called at the same time as a major on the other
+          team. Sum by pp_team_id for a team's opportunities.
       - name: home_team_id
         description: Home team. Joins to `dim_teams.team_id`.
       - name: away_team_id
@@ -637,6 +642,241 @@ models:
           `Power Play %` (a rate between 0 and 1).
       - name: fetched_at
         description: Latest load of the data behind the stat.
+
+  - name: fct_games_box_score_skaters
+    description: >
+      Box score of the skaters: one row per game, player and stat (long format), from the per-game models
+      int_skater_game_stats (skater only) and int_player_game_stats (common to every player), with the
+      player's team. A player with no row for a stat had none of it. A goalie can have a few rows here, for
+      the skater stats they got (a giveaway, for example). No incremental filter: every game is recomputed
+      on each run.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['game_id', 'player_id', 'stat_name']
+    columns:
+      - name: game_id
+        description: "{{ doc('game_id') }}"
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_games')
+                field: game_id
+      - name: player_id
+        description: "{{ doc('player_id') }}"
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_players')
+                field: player_id
+      - name: stat_name
+        description: Name of the stat, as in int_skater_game_stats and int_player_game_stats.
+        data_tests:
+          - not_null
+      - name: stat_value
+        description: Value of the stat, a count (seconds for `toi_seconds`, minutes for `penalty_minutes`).
+      - name: fetched_at
+        description: Latest load of the game among its game row, its play-by-play and its shifts.
+      - name: team_id
+        description: Team the player dressed for in this game. Joins to `dim_teams.team_id`.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_teams')
+                field: team_id
+
+  - name: fct_games_box_score_goalies
+    description: >
+      Box score of the goalies: one row per game, goalie and stat (long format), from the per-game models
+      int_goalie_game_stats (goalie only) and int_player_game_stats (common to every player), with the
+      goalie's team. A goalie with no row for a stat had none of it. No incremental filter: every game is
+      recomputed on each run.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['game_id', 'player_id', 'stat_name']
+    columns:
+      - name: game_id
+        description: "{{ doc('game_id') }}"
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_games')
+                field: game_id
+      - name: player_id
+        description: "{{ doc('player_id') }}"
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_players')
+                field: player_id
+      - name: stat_name
+        description: Name of the stat, as in int_goalie_game_stats and int_player_game_stats.
+        data_tests:
+          - not_null
+      - name: stat_value
+        description: Value of the stat, a count (seconds for `toi_seconds`, minutes for `penalty_minutes`).
+      - name: fetched_at
+        description: Latest load of the game among its game row, its play-by-play and its shifts.
+      - name: team_id
+        description: Team the player dressed for in this game. Joins to `dim_teams.team_id`.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_teams')
+                field: team_id
+
+  - name: fct_games_skater_linemates
+    description: >
+      How long two teammates were on the ice at the same time, goalies excluded: one row per game, period,
+      situation and pair. Each pair is there once, the lower player id first. The shifts are cut by the
+      segments of fct_games_pp_segments. A game with newly loaded shifts or segments is recomputed in full
+      (delete+insert on game_id).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['game_id', 'period', 'situation', 'player_1_id', 'player_2_id']
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "player_1_id < player_2_id"
+    columns:
+      - name: game_id
+        description: "{{ doc('game_id') }}"
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_games')
+                field: game_id
+      - name: period
+        description: Period of the game (1-3 = regulation, 4 = overtime).
+        data_tests:
+          - not_null
+      - name: situation
+        description: >
+          Manpower while the two players were on the ice, from fct_games_pp_segments: `even`, `pp home`
+          (the home team had more skaters) or `pp away`.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['even', 'pp home', 'pp away']
+      - name: team_id
+        description: Team of the two players. Joins to `dim_teams.team_id`.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_teams')
+                field: team_id
+      - name: player_1_id
+        description: First player of the pair, the one with the lower id. Joins to `dim_players.player_id`.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_players')
+                field: player_id
+      - name: player_2_id
+        description: Second player of the pair. Joins to `dim_players.player_id`.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_players')
+                field: player_id
+      - name: toi_seconds
+        description: Seconds the two players were on the ice at the same time, in this period and situation.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 1200  # a period is 20 minutes
+      - name: fetched_at
+        description: Latest load of the game, between its shifts and its segments.
+
+  - name: fct_games_skater_matchups
+    description: >
+      How long two opponents were on the ice at the same time, goalies excluded: one row per game, period,
+      situation and pair. Each pair is there once, the lower player id first, so player 1 can be on either
+      team. The shifts are cut by the segments of fct_games_pp_segments. A game with newly loaded shifts or
+      segments is recomputed in full (delete+insert on game_id).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: ['game_id', 'period', 'situation', 'player_1_id', 'player_2_id']
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "player_1_id < player_2_id and player_1_team_id <> player_2_team_id"
+    columns:
+      - name: game_id
+        description: "{{ doc('game_id') }}"
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_games')
+                field: game_id
+      - name: period
+        description: Period of the game (1-3 = regulation, 4 = overtime).
+        data_tests:
+          - not_null
+      - name: situation
+        description: >
+          Manpower while the two players were on the ice, from fct_games_pp_segments: `even`, `pp home`
+          (the home team had more skaters) or `pp away`.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['even', 'pp home', 'pp away']
+      - name: player_1_id
+        description: First player of the pair, the one with the lower id. Joins to `dim_players.player_id`.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_players')
+                field: player_id
+      - name: player_1_team_id
+        description: Team of the first player. Joins to `dim_teams.team_id`.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_teams')
+                field: team_id
+      - name: player_2_id
+        description: Second player of the pair. Joins to `dim_players.player_id`.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_players')
+                field: player_id
+      - name: player_2_team_id
+        description: Team of the second player. Joins to `dim_teams.team_id`.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_teams')
+                field: team_id
+      - name: toi_seconds
+        description: Seconds the two players were on the ice at the same time, in this period and situation.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 1200  # a period is 20 minutes
+      - name: fetched_at
+        description: Latest load of the game, between its shifts and its segments.
 
   - name: fct_game_rosters
     description: >
@@ -758,6 +998,11 @@ models:
         description: URL of the team's logo (SVG) on the NHL site.
       - name: name
         description: Full team name, e.g. Colorado Avalanche.
+      - name: abbreviation
+        description: Three letter abbreviation of the team, e.g. COL.
+        data_tests:
+          - unique
+          - not_null
       - name: arena_name
         description: Current name of the team's home arena, e.g. Ball Arena. Sponsor names change over time.
         data_tests:
