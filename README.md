@@ -34,7 +34,7 @@ I tried to keep the project as cheap as possible while still learning tools that
 | Snowflake | Data warehouse | Free: a new free trial account every month |
 | Streamlit Community Cloud | Hosts the app | Free |
 | GitHub Actions | Keeps the app awake | Free: a few minutes a day, well within the 2,000 free minutes a month |
-| Claude (Pro plan) | Teacher, debugging, code reviews (see [Disclaimer on AI usage](#disclaimer-on-ai-usage)) | $20 a month |
+| Claude (Pro plan) | Teacher, debugging, code reviews, part of the code (see [Disclaimer on AI usage](#disclaimer-on-ai-usage)) | $20 a month |
 
 **Airflow on GCP.** I could not leave my laptop on every morning, so Airflow runs on a GCP VM, which I set up with the help of Claude (see [Disclaimer on AI usage](#disclaimer-on-ai-usage)). A VM is not free, but Claude helped me find a way to keep it very cheap (see [Running Airflow on GCP for almost nothing](#running-airflow-on-gcp-for-almost-nothing)).
 
@@ -46,9 +46,9 @@ I tried to keep the project as cheap as possible while still learning tools that
 
 This project could almost entirely have been vibe coded. The DAG, the dbt models and the Streamlit app are plain code, and an AI assistant could have written nearly all of it, save perhaps the GCP setup and the connections between the tools. That is probably how many people would do it at work to save time, but my goal was to learn. I did use Claude Code, in a way that kept me learning:
 
-* **dbt.** I wrote the models, macros and tests myself. I then asked Claude Code to audit the project and recommend how to make it more professional and closer to dbt best practices. I let it do the clean up: renaming files and columns to follow naming conventions, adding comments, and filling the YAML files with descriptions of the models and columns.
-* **Airflow.** I wrote the DAG myself, with Claude on the side as a teacher and to help me debug. The only task Claude Code wrote entirely is `stop_vm`, which shuts down the VM Airflow runs on, a part I knew very little about.
-* **Streamlit.** I wrote all the charts myself, again with Claude as a teacher when the documentation was not enough. Claude Code wrote these parts entirely: the CSS that draws the goal type "pills" in `game_details/timeline.py`, the buttons that highlight teams on the Evolution page in `tabs/evolution.py`, the logos placed side by side when teams share a point on that chart, the Momentum option of the game timeline (`game_details/momentum.py`), from my idea of showing which team is pressing, and the general styling, which I had not paid much attention to while building the charts. It also reorganised the code and added comments.
+* **dbt.** I wrote the first models, macros and tests entirely by myself. I also wrote the more recent models myself, but with Claude as a guide, and I let Claude Code write the YAML and the tests that go with them. I also asked Claude Code to audit the project and recommend how to make it more professional and closer to dbt best practices. I let it do the clean up: renaming files and columns to follow naming conventions, adding comments, and filling the YAML files with descriptions of the models and columns.
+* **Airflow.** I wrote the DAG myself, with Claude on the side as a teacher and to help me debug. Claude Code wrote two parts entirely. The first is `stop_vm`, the task that shuts down the VM Airflow runs on, which I knew very little about. The second is the fix for a recent change in the NHL API, which stopped filtering games by date or season: Claude Code solved the issue in a few seconds, by reading the games from the schedule instead.
+* **Streamlit.** I started by making the first charts and tables myself: the first game timeline, coloured by the leading team, the first game stats and the standings tables. After that I relied heavily on Claude Code, for all the recent changes and the more complex visuals, like the shift chart, the linemate and matchup matrices and the Momentum option of the timeline, as well as for the styling and the organisation of the code. It saved me a lot of time. The advantage of building the app with Streamlit, Altair and AG Grid is that I can still change the code myself if I have to, whereas a raw HTML page would be trickier to handle by hand.
 * **GCP VM setup.** I relied on Claude heavily here, as I had very little knowledge of it, and mostly ran the commands it recommended.
 * **Keeping the app awake.** This part was written entirely by Claude Code: the GitHub Actions workflow and the Playwright script that visits the app to keep it awake.
 * **README files.** I wrote most of the text in the README files myself, but I let Claude Code write the lists describing the steps and models, the lineage diagrams, tables and the formatting.
@@ -95,7 +95,7 @@ Step 1 used to be a single call: the stats API gave all the games of a date. In 
 
 The NHL sometimes publishes a shift chart a while after the game ends. An empty shift chart isn't loaded, and since every run reloads the day before, it is picked up the next morning.
 
-Snowflake and dbt Cloud are reached through two Airflow connections (`snowflake_conn_25` and `dbt_conn_gas25`), created on the VM and not stored in the repo.
+Snowflake and dbt Cloud are reached through two Airflow connections, created on the VM and not stored in the repo.
 
 ## Running Airflow on GCP for almost nothing
 
