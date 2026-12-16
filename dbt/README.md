@@ -36,53 +36,152 @@ Day 0 is the day before a season's first game. Every team is at 0 and ranked las
 
 ## Lineage
 
+One diagram per topic. A model built in one diagram can be an input of another. The colours are the layers:
+
+```mermaid
+flowchart LR
+    raw[("Raw tables<br/>NHL_RAW.RAW")]:::raw --> staging["Staging<br/>parsed JSON, latest load of each game"]:::stg
+    seed[/"Seed"/]:::seed --> intermediate & marts
+    staging --> intermediate["Intermediate<br/>per game results and stats"]:::int
+    staging --> marts["Marts<br/>read by the app"]:::mart
+    intermediate --> marts
+    marts --> snapshot[("Snapshot")]:::snap
+
+    classDef raw fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef seed fill:#fef3c7,stroke:#d97706,color:#111827
+    classDef stg fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef int fill:#ede9fe,stroke:#7c3aed,color:#111827
+    classDef mart fill:#dcfce7,stroke:#16a34a,color:#111827
+    classDef snap fill:#fee2e2,stroke:#dc2626,color:#111827
 ```
-NHL_RAW.RAW (append only, every load is kept)
-│
-├── GAMES_RAW ──────────► stg_nhl_api__games ──┬──► int_team_game_results ──► int_league_ranking_pre_tie_breaker ──┐
-│                                               │                               (cumulative, incremental)             │
-│                                               ├──► int_tied_teams_rate ◄───────────────────────────────────────────┤
-│                                               │           │                                                         │
-│                                               │           └──────────────► fct_league_rankings ◄───────────────────┘
-│                                               └──► fct_games ──► fct_team_travel ◄── dim_teams
-│
-├── GAMES_SHIFTS_RAW ───► stg_nhl_api__games_shifts ──► fct_games_shifts
-│
-└── GAMES_PBP_RAW ──────► stg_nhl_api__pbp ─────┬──► fct_games_events (also uses stg_nhl_api__games)
-                                                ├──► stg_nhl_api__goals ──► int_goals_situations ──► fct_goals
-                                                │                           (also uses stg_nhl_api__games)
-                                                └──► stg_nhl_api__game_rosters ──┬──► fct_game_rosters ──► snapshot nhl_players_team_snapshot (also uses fct_games)
-                                                                                 └──► dim_players (also uses stg_nhl_api__games)
 
-seed nhl_teams ──► dim_teams
+### Standings and travel
 
-fct_games_events ──┬──► fct_games_pp_segments (Python, also uses fct_games) ──┐
-                   │                                                          │
-                   └──────────────────────────────────────────────────────────┤
-fct_game_rosters ─────────────────────────────────────────────────────────────┼──► fct_games_stats
-fct_goals ─────────┬──► fct_games_leading_segments (also uses fct_games) ─────┤
-                   └──────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    GAMES_RAW[(GAMES_RAW)]:::raw --> stg_nhl_api__games:::stg
+    nhl_teams[/nhl_teams/]:::seed
 
-Player stats: per game in intermediate, season to date in the marts
-(the per-game models read stg_nhl_api__games_shifts, stg_nhl_api__goals, stg_nhl_api__pbp,
-stg_nhl_api__games, dim_players, and int_goals_situations and int_team_game_results for the
-situations, +/- and goalie decisions)
+    stg_nhl_api__games --> int_team_game_results:::int
+    int_team_game_results --> int_league_ranking_pre_tie_breaker:::int
+    nhl_teams --> int_league_ranking_pre_tie_breaker
+    int_league_ranking_pre_tie_breaker --> int_tied_teams_rate:::int
+    stg_nhl_api__games --> int_tied_teams_rate
+    int_league_ranking_pre_tie_breaker --> fct_league_rankings:::mart
+    int_tied_teams_rate --> fct_league_rankings
 
-int_player_game_stats ─┬──────────────────────────► fct_skater_stats  (cumulative, incremental)
-(every player)         │   int_skater_game_stats ──┘
-                       └──────────────────────────► fct_goalie_stats  (cumulative, incremental)
-                           int_goalie_game_stats ──┘
+    stg_nhl_api__games --> fct_games:::mart
+    nhl_teams --> dim_teams:::mart
+    fct_games --> fct_team_travel:::mart
+    dim_teams --> fct_team_travel
 
-Box scores: the same per-game models, with the player's team (also use stg_nhl_api__game_rosters)
+    classDef raw fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef seed fill:#fef3c7,stroke:#d97706,color:#111827
+    classDef stg fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef int fill:#ede9fe,stroke:#7c3aed,color:#111827
+    classDef mart fill:#dcfce7,stroke:#16a34a,color:#111827
+```
 
-int_player_game_stats ─┬─ int_skater_game_stats ──► fct_games_box_score_skaters
-                       └─ int_goalie_game_stats ──► fct_games_box_score_goalies
+### Plays, goals and game stats
 
-Time on ice together
+```mermaid
+flowchart LR
+    GAMES_PBP_RAW[(GAMES_PBP_RAW)]:::raw --> stg_nhl_api__pbp:::stg
+    stg_nhl_api__games:::stg
 
-fct_games_shifts ──────┐
-fct_game_rosters ──────┼──► fct_games_skater_linemates (teammates)
-fct_games_pp_segments ─┴──► fct_games_skater_matchups  (opponents)
+    stg_nhl_api__pbp --> stg_nhl_api__goals:::stg
+    stg_nhl_api__goals --> int_goals_situations:::int
+    int_team_game_results:::int --> int_goals_situations
+    int_goals_situations --> fct_goals:::mart
+
+    stg_nhl_api__pbp --> fct_games_events:::mart
+    stg_nhl_api__games --> fct_games_events
+    stg_nhl_api__games --> fct_games:::mart
+
+    fct_games_events --> fct_games_pp_segments:::mart
+    fct_games --> fct_games_pp_segments
+    fct_goals --> fct_games_leading_segments:::mart
+    fct_games --> fct_games_leading_segments
+
+    fct_goals --> fct_games_stats:::mart
+    fct_games_leading_segments --> fct_games_stats
+    fct_games_pp_segments --> fct_games_stats
+    fct_games_events --> fct_games_stats
+    fct_game_rosters:::mart --> fct_games_stats
+
+    classDef raw fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef stg fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef int fill:#ede9fe,stroke:#7c3aed,color:#111827
+    classDef mart fill:#dcfce7,stroke:#16a34a,color:#111827
+```
+
+### Rosters and players
+
+```mermaid
+flowchart LR
+    GAMES_PBP_RAW[(GAMES_PBP_RAW)]:::raw --> stg_nhl_api__game_rosters:::stg
+    stg_nhl_api__game_rosters --> dim_players:::mart
+    stg_nhl_api__games:::stg --> dim_players
+    stg_nhl_api__game_rosters --> fct_game_rosters:::mart
+    fct_game_rosters --> nhl_players_team_snapshot[(nhl_players_team_snapshot)]:::snap
+    fct_games:::mart --> nhl_players_team_snapshot
+
+    classDef raw fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef stg fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef mart fill:#dcfce7,stroke:#16a34a,color:#111827
+    classDef snap fill:#fee2e2,stroke:#dc2626,color:#111827
+```
+
+### Player stats and box scores
+
+The stats are per game in the intermediate models, then added up into season to date totals in `fct_skater_stats` and `fct_goalie_stats`.
+
+```mermaid
+flowchart LR
+    int_player_game_stats["int_player_game_stats<br/>(every player)"]:::int
+    int_skater_game_stats:::int
+    int_goalie_game_stats:::int
+
+    int_player_game_stats --> fct_skater_stats:::mart
+    int_skater_game_stats --> fct_skater_stats
+    int_player_game_stats --> fct_games_box_score_skaters:::mart
+    int_skater_game_stats --> fct_games_box_score_skaters
+    int_player_game_stats --> fct_games_box_score_goalies:::mart
+    int_goalie_game_stats --> fct_games_box_score_goalies
+    int_player_game_stats --> fct_goalie_stats:::mart
+    int_goalie_game_stats --> fct_goalie_stats
+
+    classDef int fill:#ede9fe,stroke:#7c3aed,color:#111827
+    classDef mart fill:#dcfce7,stroke:#16a34a,color:#111827
+```
+
+Their other inputs, left out of the diagram to keep it readable:
+
+| Model | Also reads |
+|---|---|
+| `int_player_game_stats` | `stg_nhl_api__games`, `stg_nhl_api__games_shifts`, `stg_nhl_api__pbp`, `stg_nhl_api__goals` |
+| `int_skater_game_stats` | `stg_nhl_api__games`, `stg_nhl_api__games_shifts`, `stg_nhl_api__pbp`, `int_goals_situations`, `dim_players` |
+| `int_goalie_game_stats` | `stg_nhl_api__games`, `stg_nhl_api__games_shifts`, `stg_nhl_api__pbp`, `int_goals_situations`, `int_team_game_results`, `dim_players` |
+| `fct_skater_stats`, `fct_goalie_stats` | `stg_nhl_api__games`, `dim_players` |
+| `fct_games_box_score_skaters`, `fct_games_box_score_goalies` | `stg_nhl_api__game_rosters` |
+
+### Shifts and time on ice together
+
+```mermaid
+flowchart LR
+    GAMES_SHIFTS_RAW[(GAMES_SHIFTS_RAW)]:::raw --> stg_nhl_api__games_shifts:::stg
+    stg_nhl_api__games_shifts --> fct_games_shifts:::mart
+
+    fct_games_shifts --> fct_games_skater_linemates["fct_games_skater_linemates<br/>(teammates)"]:::mart
+    fct_games_pp_segments:::mart --> fct_games_skater_linemates
+    fct_game_rosters:::mart --> fct_games_skater_linemates
+    fct_games_shifts --> fct_games_skater_matchups["fct_games_skater_matchups<br/>(opponents)"]:::mart
+    fct_games_pp_segments --> fct_games_skater_matchups
+    fct_game_rosters --> fct_games_skater_matchups
+
+    classDef raw fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef stg fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef mart fill:#dcfce7,stroke:#16a34a,color:#111827
 ```
 
 ## Models
