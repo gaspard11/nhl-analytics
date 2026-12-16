@@ -8,8 +8,7 @@ This is the transformation part of the project. It takes the raw NHL API data lo
 * every play of every game, the rosters, and every shift of every player,
 * each team's stats for each game, including the power play opportunities, worked out by replaying the penalties of the game,
 * each player's stats for each game, for the box scores,
-* how long each pair of skaters, teammates or opponents, was on the ice together in each game,
-* each team's travel from arena to arena during the season.
+* how long each pair of skaters, teammates or opponents, was on the ice together in each game.
 
 The raw data is loaded into `NHL_RAW.RAW` by the Airflow DAG `nhl_raw_pipeline` (see the [main README](../README.md)). Once the load is done, the DAG triggers the dbt Cloud production job, which builds the tables in `NHL_ANALYTICS.MARTS` that the Streamlit app reads. The project runs in dbt Cloud.
 
@@ -55,7 +54,7 @@ flowchart LR
     classDef snap fill:#fee2e2,stroke:#dc2626,color:#111827
 ```
 
-### Standings and travel
+### Standings
 
 ```mermaid
 flowchart LR
@@ -70,10 +69,7 @@ flowchart LR
     int_league_ranking_pre_tie_breaker --> fct_league_rankings:::mart
     int_tied_teams_rate --> fct_league_rankings
 
-    stg_nhl_api__games --> fct_games:::mart
     nhl_teams --> dim_teams:::mart
-    fct_games --> fct_team_travel:::mart
-    dim_teams --> fct_team_travel
 
     classDef raw fill:#e5e7eb,stroke:#6b7280,color:#111827
     classDef seed fill:#fef3c7,stroke:#d97706,color:#111827
@@ -229,7 +225,6 @@ The models reading a raw table parse the JSON and keep only the latest load of e
 | `fct_games_box_score_goalies` | game, goalie and stat | incremental (delete+insert on `game_id`), every game recomputed on each run |
 | `fct_games_skater_linemates` | game, period, situation and pair of teammates | incremental (delete+insert on `game_id`) |
 | `fct_games_skater_matchups` | game, period, situation and pair of opponents | incremental (delete+insert on `game_id`) |
-| `fct_team_travel` | team and game | table |
 | `dim_players` | player | incremental (merge on `player_id`) |
 | `dim_teams` | team | table |
 
@@ -348,10 +343,6 @@ A game is recomputed when its shifts or its segments have a newer load.
 ### Leading segments (`fct_games_leading_segments`)
 
 Cuts each game by the score, from `fct_goals`: one row per stretch with the same team leading, or tied. Two goals in a row by the leading team stay in one stretch. `leading_team_id` is 0 when the score is tied, and times are in seconds since the start of the game. Shootout goals aren't in `fct_goals`, so a game going to a shootout ends tied. Summed per team, this gives the `Leading time` stat of `fct_games_stats`, which the Lead retention page of the app compares with the points won.
-
-### Team travel (`fct_team_travel`)
-
-For every game of a team, this model gives the arena it played in and the arena of its previous game, with the distance between the two. The arena names and coordinates come from the `nhl_teams` seed, and the distance is computed with Snowflake's `haversine`. That is a straight line distance, not the real route. It is 0 when the team stays in the same arena, for example during a home stand, and null for the first game of the season. It isn't used by the app yet: a travel page is the next thing I want to build.
 
 ### Skater and goalie stats (`fct_skater_stats`, `fct_goalie_stats`)
 
@@ -549,10 +540,6 @@ They are declared in the `_*__models.yml` files, next to the descriptions.
 | | `player_1_id`, `player_2_id` | not null, exists in `dim_players` |
 | | `player_1_team_id`, `player_2_team_id` | not null, exists in `dim_teams` |
 | | `toi_seconds` | between 0 and 1,200 |
-| `fct_team_travel` | `game_id` + `team_id` | unique together |
-| | `team_id` | not null, exists in `dim_teams` |
-| | `arena_name` | not null |
-| | `distance_km` | 0 or more |
 | `dim_players` | `player_id` | unique, not null |
 | `dim_teams` | `team_id` | unique, not null |
 | | `abbreviation` | unique, not null |
