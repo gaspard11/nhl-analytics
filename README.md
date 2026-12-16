@@ -51,7 +51,7 @@ This project could almost entirely have been vibe coded. The DAG, the dbt models
 * **Streamlit.** I started by making the first charts and tables myself: the first game timeline, coloured by the leading team, the first game stats and the standings tables. After that I relied heavily on Claude Code, for all the recent changes and the more complex visuals, like the shift chart, the linemate and matchup matrices and the Momentum option of the timeline, as well as for the styling and the organisation of the code. It saved me a lot of time. The advantage of building the app with Streamlit, Altair and AG Grid is that I can still change the code myself if I have to, whereas a raw HTML page would be trickier to handle by hand.
 * **GCP VM setup.** I relied on Claude heavily here, as I had very little knowledge of it, and mostly ran the commands it recommended.
 * **Keeping the app awake.** This part was written entirely by Claude Code: the GitHub Actions workflow and the Playwright script that visits the app to keep it awake.
-* **README files.** I wrote most of the text in the README files myself, but I let Claude Code write the lists describing the steps and models, the lineage diagrams, tables and the formatting.
+* **README files.** I wrote most of the text in this README myself, but I let Claude Code write the lists describing the steps and models, the lineage diagrams, tables and the formatting. The [dbt README](dbt/README.md) was written entirely by Claude Code.
 
 ## Architecture
 
