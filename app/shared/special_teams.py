@@ -13,15 +13,13 @@ import pandas as pd
 import streamlit as st
 
 from shared.common import (
-    TEAM_COLORS_MAIN, TIED_COLOR, checkboxes_with_all, clock, in_group, ranking_controls, run_query,
+    CLOSE_RANGE, CLOSE_SHOT_SQL, TEAM_COLORS_MAIN, TIED_COLOR, checkboxes_with_all, clock, in_group, ranking_controls, run_query,
 )
 
 
 # Seen from the power play, in the order of the stacked bars, with the opacity of the team's colour
 STRENGTHS = {"5 on 4": 1, "5 on 3": 0.55, "4 on 3": 0.25}
 SHOT_TYPES = {"Goals": 1, "Other SOG": 0.65, "Missed": 0.4, "Blocked": 0.2}
-CLOSE_RANGE = 25  # feet from the middle of the net
-GOAL_LINE = 89  # feet from centre ice
 BAR_HEIGHT = 26  # px per team
 LOGO_SIZE = 22  # px, between the team name and its bar
 AVERAGE_COLOR = "#555555"  # the line of the league average
@@ -50,10 +48,7 @@ POWER_PLAY_SQL = f"""
             team_id,
             event_type,
             empty_net_team_id,
-            -- Not the blocked shots: their position is the block's, not the shot's
-            event_type <> 'blocked-shot'
-                and zone_code = 'O'
-                and sqrt(power({GOAL_LINE} - abs(x_coord), 2) + power(y_coord, 2)) <= {CLOSE_RANGE} as is_close,
+            {CLOSE_SHOT_SQL} as is_close,
             (period_number - 1) * 1200
                 + cast(split_part(time_in_period, ':', 1) as int) * 60
                 + cast(split_part(time_in_period, ':', 2) as int) as time_seconds

@@ -1,7 +1,9 @@
 """Names and small helpers shared by the parts of the game details."""
 
+import base64
 import html
 import json
+from pathlib import Path
 
 
 PERIOD_NAMES = {1: "1st", 2: "2nd", 3: "3rd", 4: "OT"}
@@ -18,6 +20,9 @@ NET_LABELS = {"EN": "🥅 Empty net", "EA": "➕ Extra attacker"}
 PBP_PERIOD_NAMES = {1: "1st period", 2: "2nd period", 3: "3rd period", 4: "Overtime", 5: "Shootout"}
 ZONES = {"O": "Offensive zone", "D": "Defensive zone", "N": "Neutral zone"}
 POSITION_NAMES = {"C": "C", "L": "LW", "R": "RW", "D": "D", "G": "G"}
+
+# The SVG icons of the events, in hockey-event-icons-svg at the root of the repository
+ICONS_DIR = Path(__file__).resolve().parents[2] / "hockey-event-icons-svg"
 
 
 def text(value):
@@ -37,6 +42,11 @@ def joined(*parts):
 def image(url, css_class):
     """An <img>, or an empty box of the same size so the columns stay aligned."""
     return f'<img class="{css_class}" src="{html.escape(url)}">' if isinstance(url, str) else f'<span class="{css_class}"></span>'
+
+
+def icon_url(file_name):
+    """The icon as a data URL, for a chart or CSS: embedded in it, nothing to host."""
+    return "data:image/svg+xml;base64," + base64.b64encode((ICONS_DIR / file_name).read_bytes()).decode()
 
 
 def parse_details(details):

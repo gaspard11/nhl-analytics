@@ -36,6 +36,10 @@ def penalty_reason(details):
     return readable((details.get("descKey") or "").removeprefix("ps-")) or ""
 
 
+def is_penalty_shot(details):
+    return (details.get("descKey") or "").startswith("ps-")
+
+
 def segment_at(power_plays, elapsed):
     """The segment of fct_games_pp_segments going on at elapsed (the latest one started by then, so
     the one starting at elapsed when one does), or None at 5 on 5: power_plays only has the uneven
@@ -73,7 +77,7 @@ def resulting_segments(penalty, power_plays):
 def resulting_strength(penalty, segments, game):
     """"⚡ PP TOR · 5 on 4", "4 on 4 → ⚡ PP TOR · 5 on 4", or "5 on 5" when the penalty changes
     nothing, e.g. coincidental minors."""
-    if (parse_details(penalty["DETAILS"]).get("descKey") or "").startswith("ps-"):
+    if is_penalty_shot(parse_details(penalty["DETAILS"])):
         return STRENGTH_LABELS["PS"]
     if not segments:
         return "5 on 5"
@@ -89,9 +93,20 @@ def segment_strength(segment, game):
     return f"⚡ PP {game['AWAY_TEAM_ABBREVIATION']} · {away} on {home}"
 
 
+def penalty_shot_outcome(penalty, game_events):
+    """"Goal" or "Missed" (saved, wide or no shot at all). The attempt is at the same second as the penalty."""
+    scored = (
+        (game_events["EVENT_TYPE"] == "goal") & (game_events["STRENGTH_SITUATION"] == "PS")
+        & (game_events["PERIOD_NUMBER"] == penalty["PERIOD_NUMBER"]) & (game_events["ELAPSED"] == penalty["ELAPSED"])
+        & (game_events["EVENT_TEAM_ID"] != penalty["EVENT_TEAM_ID"])
+    )
+    return "Goal" if scored.any() else "Missed"
+
+
 def penalty_outcomes(penalties, segments, game_events):
     """"PP goal" (or "2 PP goals" for a major), "5v3 goal" or "Killed" for each penalty that gave
-    the other team a power play, "" for the others (coincidental, misconduct...), by the penalties' index.
+    the other team a power play, "Goal" or "Missed" for a penalty shot, "" for the others (coincidental,
+    misconduct...), by the penalties' index.
     "5v3 goal": the penalty didn't get the goal but was running too when another one did.
     Each power play goal goes to the earliest penalty of the scored-on team still running, like
     the rule: it ends a minor, ends the first half of a double minor (the second starts at the goal),
@@ -128,7 +143,10 @@ def penalty_outcomes(penalties, segments, game_events):
         elif credited["kind"] != "major":
             credited["end"] = elapsed
 
-    outcomes = dict.fromkeys(penalties.index, "")
+    outcomes = {
+        index: penalty_shot_outcome(penalty, game_events) if is_penalty_shot(parse_details(penalty["DETAILS"])) else ""
+        for index, penalty in penalties.iterrows()
+    }
     for index, penalty in running.items():
         if penalty["goals"] == 0:
             outcomes[index] = "5v3 goal" if penalty["two_men_short"] else "Killed"

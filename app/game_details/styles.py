@@ -2,9 +2,25 @@
 
 
 GAME_DETAILS_CSS = """
-/* Legend under the timeline (timeline.timeline_legend). A fixed height, room for two lines, the same
+/* A card scrolled to (games.keep_in_view) stops under the navigation bar */
+[class*="st-key-game_card_"] { scroll-margin-top: 4.5rem; }
+/* Room for the How it works button, shown with Momentum only, so that switching doesn't move the timeline */
+[class*="st-key-timeline_header_"] { min-height: 40px; }
+/* Legend under the timeline (timeline.game_timeline). A fixed height, room for two lines, the same
    whichever colouring is shown */
 .tl-legend { display: flex; flex-wrap: wrap; align-content: flex-start; column-gap: 22px; row-gap: 4px; height: 48px; overflow: hidden; font-size: 13px; color: rgba(128, 128, 128, 0.95); }
+/* With the shift chart, the legend is on the left of the timeline instead, above the players' names:
+   over the room the chart leaves there (50px of padding, then shift_chart.SHIFT_LABEL_WIDTH), one
+   group per line, centred on the bar */
+[class*="st-key-timeline_box_"], [class*="st-key-shift_chart_"] { position: relative; }
+[class*="st-key-timeline_side_legend_"] { position: absolute; top: 0; bottom: 0; left: 50px; width: 260px; justify-content: center; }
+.tl-side-legend { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: rgba(128, 128, 128, 0.95); }
+.tl-side-legend .tl-group { flex-wrap: wrap; gap: 2px 6px; }
+.tl-side-legend .tl-swatch { width: 16px; }
+/* Menu of the shift chart's team: two big logos, above the players' names, next to the first goal logos */
+[class*="st-key-shift_team_box_"] { position: absolute; top: -20px; left: 50px; width: 260px; z-index: 1; }
+[class*="st-key-shift_team_box_"] button { height: 54px; padding: 4px 22px; }
+[class*="st-key-shift_team_box_"] button img { width: 66px; height: 44px; max-height: none; object-fit: contain; }
 .tl-group { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
 .tl-item { display: inline-flex; align-items: center; gap: 5px; }
 .tl-team { font-weight: 600; }

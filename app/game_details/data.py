@@ -5,7 +5,7 @@ shifts, power plays, linemates and matchups only for the days shown (load_shifts
 import streamlit as st
 
 from game_details.labels import NET_LABELS, PERIOD_NAMES, STRENGTH_LABELS, elapsed_seconds
-from shared.common import fetch_query
+from shared.common import CLOSE_SHOT_SQL, fetch_query
 
 
 # The stretches of the timeline come along as one JSON column, repeated on each goal like the other
@@ -133,7 +133,7 @@ def load_goals(version):
     return rows.drop_duplicates(subset=["GAME_ID"]), by_game(goals), goals.iloc[:0]
 
 
-EVENTS_SQL = """
+EVENTS_SQL = f"""
     select
         games.game_id,
         games.home_team_id,
@@ -153,6 +153,7 @@ EVENTS_SQL = """
         events.period_number,
         events.time_in_period,
         events.zone_code,
+        coalesce({CLOSE_SHOT_SQL}, false) as is_close,
         events.strength_situation,
         events.net_situation,
         events.empty_net_team_id,

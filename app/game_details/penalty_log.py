@@ -21,7 +21,7 @@ def penalty_player(name, headshot):
 def outcome_tag(outcome):
     if not outcome:
         return '<span class="pen-none">—</span>'
-    css_class = {"Killed": "pen-killed", "5v3 goal": "pen-5v3-goal"}.get(outcome, "pen-pp-goal")
+    css_class = {"Killed": "pen-killed", "Missed": "pen-killed", "5v3 goal": "pen-5v3-goal"}.get(outcome, "pen-pp-goal")
     return f'<span><span class="pbp-tag {css_class}">{outcome}</span></span>'
 
 

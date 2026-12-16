@@ -48,7 +48,7 @@ This project could almost entirely have been vibe coded. The DAG, the dbt models
 
 * **dbt.** I wrote the models, macros and tests myself. I then asked Claude Code to audit the project and recommend how to make it more professional and closer to dbt best practices. I let it do the clean up: renaming files and columns to follow naming conventions, adding comments, and filling the YAML files with descriptions of the models and columns.
 * **Airflow.** I wrote the DAG myself, with Claude on the side as a teacher and to help me debug. The only task Claude Code wrote entirely is `stop_vm`, which shuts down the VM Airflow runs on, a part I knew very little about.
-* **Streamlit.** I wrote all the charts myself, again with Claude as a teacher when the documentation was not enough. Claude Code wrote these parts entirely: the CSS that draws the goal type "pills" in `game_details/timeline.py`, the buttons that highlight teams on the Evolution page in `tabs/evolution.py`, the logos placed side by side when teams share a point on that chart, and the general styling, which I had not paid much attention to while building the charts. It also reorganised the code and added comments.
+* **Streamlit.** I wrote all the charts myself, again with Claude as a teacher when the documentation was not enough. Claude Code wrote these parts entirely: the CSS that draws the goal type "pills" in `game_details/timeline.py`, the buttons that highlight teams on the Evolution page in `tabs/evolution.py`, the logos placed side by side when teams share a point on that chart, the Momentum option of the game timeline (`game_details/momentum.py`), from my idea of showing which team is pressing, and the general styling, which I had not paid much attention to while building the charts. It also reorganised the code and added comments.
 * **GCP VM setup.** I relied on Claude heavily here, as I had very little knowledge of it, and mostly ran the commands it recommended.
 * **Keeping the app awake.** This part was written entirely by Claude Code: the GitHub Actions workflow and the Playwright script that visits the app to keep it awake.
 * **README files.** I wrote most of the text in the README files myself, but I let Claude Code write the lists describing the steps and models, the lineage diagrams, tables and the formatting.
@@ -89,15 +89,11 @@ The DAG lives in [`airflow/dags/nhl_pipeline.py`](airflow/dags/nhl_pipeline.py).
 4. Triggers the dbt Cloud production job and waits for it to finish. On a day without games, dbt is skipped.
 5. Stops the VM it runs on.
 
-The DAG takes the date to load as a parameter. Scheduled runs load the day before, plus the day before that again, so a game that was not finished at the previous run is picked up. A run triggered with a date loads only that date, so any past date can be loaded again, which is how I backfilled earlier games. Loading the same date twice does no harm, because dbt staging models only keep the latest load of each game.
+Each run loads the day before, plus the day before that again, so a game that was not finished at the previous run is picked up. Loading the same date twice does no harm, because dbt staging models only keep the latest load of each game.
 
 Step 1 used to be a single call: the stats API gave all the games of a date. In December 2026 it stopped filtering games by date or by season, and now only answers for one game id at a time. So the DAG takes the game ids from the schedule, reads each game by its id, and puts the answers back together in the same format as before. Nothing had to change in `GAMES_RAW` or in dbt.
 
 The NHL sometimes publishes a shift chart a while after the game ends. An empty shift chart isn't loaded, and since every run reloads the day before, it is picked up the next morning.
-
-The past shifts were loaded by a one-off DAG, `backfill_shifts_from_html`, from the NHL's HTML time on ice reports rather than from the API, which had missing, duplicated and misplaced shifts (see the [dbt README](dbt/README.md#shifts-fct_games_shifts)). It is started by hand and only loads the games missing from `GAMES_SHIFTS_RAW`, so it also repairs a game the API got wrong: delete that game's rows, then trigger it. It finds the games of a season in the schedule too, one week at a time.
-
-Another DAG started by hand, `transfer_raw_files`, moves the raw data to a new Snowflake account, since I change account every month (see [Tool choices and cost](#tool-choices-and-cost)). It uploads the three raw tables, exported as CSV files from the old account, and loads each one with a single `COPY INTO`, which is much faster than inserting the games one by one. The CSV files are not in the repo.
 
 Snowflake and dbt Cloud are reached through two Airflow connections (`snowflake_conn_25` and `dbt_conn_gas25`), created on the VM and not stored in the repo.
 
@@ -107,7 +103,7 @@ Airflow needs a machine that is on when the DAG runs. The job takes less than ha
 
 * **A small, standard machine.** I started with a "spot" VM, which Google sells at a large discount with the catch that it can take the machine back at any time, or refuse to start it when it has no spare capacity. A run cut in the middle, or a morning without a VM, means a day of games that is not loaded. Since the VM is only on for about an hour a day, a standard e2-medium costs about a dollar a month, so the discount was not worth that risk.
 * **It starts on a timer.** GCP starts the VM at 06:00 UTC, just before the DAG, and stops it at 07:00 UTC in case anything went wrong.
-* **It turns itself off.** The last task of the DAG, `stop_vm`, shuts down the machine it runs on as soon as the work is done, even if an earlier task failed. That way a broken run never leaves the VM running (and billing) all day. When I start the DAG by hand, the VM stays on so I can keep working.
+* **It turns itself off.** The last task of the DAG, `stop_vm`, shuts down the machine it runs on as soon as the work is done, even if an earlier task failed. That way a broken run never leaves the VM running (and billing) all day.
 * **It can only turn itself off.** The VM has permission to stop itself and nothing else, so even if someone got into it, they could not touch the rest of the GCP project.
 
 The VM also runs a lighter version of Airflow than the one I use on my laptop. The standard setup is built to share work across several machines, which is unnecessary for one small daily job, so the VM runs everything in a single place with fewer moving parts ([`docker-compose.vm.yaml`](airflow/docker-compose.vm.yaml)). The extra packages Airflow needs to talk to Snowflake and dbt Cloud are installed once, when the image is built ([`Dockerfile`](airflow/Dockerfile)), instead of every time the VM starts. This lets Airflow fit on a small, cheap machine and start faster each morning.
@@ -148,28 +144,44 @@ The app is in [`app/`](app). It has seven pages, switched from a navigation bar 
 
 This is the page I spent the most time on. It shows the last 7 days of games up to the chosen date, newest first, with a Load more button for older ones, and can be filtered on one team. Each game is a card that reads away @ home, with the two logos and the score. The winner's score is in bold, with `OT` or `SO` next to it when the game went past regulation.
 
-Each card has three buttons: Show details, Show shift chart and Show linemate/matchup matrix. The timeline is on top whichever one is open. The shift chart is long, so opening it closes the details.
+Each card has three buttons: Show details, Show shift chart and Show linemate/matchup matrix. Only one is open at a time on the whole page: opening one closes the other, in the same game or another. The timeline is on top of the details and of the shift chart.
 
-**Timeline.** One bar for the whole game, cut by period. Each goal is the logo of the team that scored it, above the bar for the home team and below for the away team. Hovering over a goal shows the scorer's headshot, the assists, the score after the goal and the type of goal. In overtime the bar stops at the winning goal, and a shootout shows as one last goal for the winner. A menu switches what the bar is coloured by, with a legend under it:
+**Timeline.** One bar for the whole game, cut by period. Each goal is the logo of the team that scored it, above the bar for the home team and below for the away team. Hovering over a goal shows the scorer's headshot, the assists, the score after the goal and the type of goal. In overtime the bar stops at the winning goal, and a shootout shows as one last goal for the winner. A menu switches what the bar is coloured by, with a legend under it, or on its left with the shift chart:
 
 * **Leading team**: the colour of the team leading at that moment, grey when the score is tied.
 * **Manpower**: the colour of the team on the power play, with a different look for 5 on 4, 5 on 3 and 4 on 3, dark grey at 4 on 4 and light grey at even strength. Each penalty is a small logo of the team that took it, next to the bar. Hovering over it shows the player, the reason, who drew it and its outcome.
+* **Momentum**: the colour of the team pressing, minute by minute, in three shades (slight, clear and strong), and grey when neither team is. Power plays are stripes above and below the bar, in the colour of the team that has it, with a `PP` label on that team's side.
+
+**How momentum is measured.** Each minute of the bar looks at the last 3 minutes and counts points for each team:
+
+| What the team did | Points |
+|---|---|
+| Goal, shot on goal or missed shot from 25 feet or less from the net | 3 |
+| The same from further out | 2 |
+| Shot blocked by the other team | 1 |
+| Puck in the attacking zone: faceoff won or takeaway there, or opponent hit or giving the puck away in its own zone | 1 |
+
+The team with more points has the momentum: slight when it is 2 to 4 points ahead, clear from 5 to 9, strong from 10. Under 2 points, neither team is pressing. Each period starts from zero, and penalty shots and shootouts are left out. Power plays count like the rest of the game, so the team with the extra skater usually has the momentum.
+
+The events were chosen from what follows them in the data: the ones kept are followed by more shot attempts for the team that gets the points. Close shots are worth more because they go in about three times as often as the ones from further out. Momentum shows who has been pressing, not who will score next: over all the games, the team with the momentum gets the next goal only about half the time.
+
+Hovering over a minute shows the points and the count of each kind of event, between the logos of the two teams. A How it works button next to the menu explains the rules in the app.
 
 **Details.** The team stats are on the right, and a menu on the left switches between four logs:
 
 * **Goals summary** (shown first): every goal, period by period, with the scorer, the assists, the score, the time and the situation: power play, short handed, empty net, extra attacker, penalty shot or even strength, with the number of skaters on each side (`5 on 4`). A goal can be two of those at once, like a power play goal into an empty net.
-* **Penalties summary**: every penalty, period by period, with the player, the type, the length, the reason, who drew it, who served it, the manpower it led to (like `4 on 4 → PP TOR · 5 on 4`) and its outcome: killed, power play goal, or a 5 on 3 goal when another penalty running at the same time got the goal.
+* **Penalties summary**: every penalty, period by period, with the player, the type, the length, the reason, who drew it, who served it, the manpower it led to (like `4 on 4 → PP TOR · 5 on 4`) and its outcome: killed, power play goal, or a 5 on 3 goal when another penalty running at the same time got the goal. For a penalty shot, the outcome is goal or missed.
 * **Play-by-play**: every event of the game, period by period, with the team, a headshot, the players involved and the situation. Goals are highlighted, and whistles and period ends are thin lines between the events. It can be filtered on the event type, the team and the period.
 * **Box score**: one team at a time, with forwards, defensemen and goalies in separate tables. Clicking a column header sorts the table by that column and highlights it, and every header explains its column when hovered. Skaters have their goals, assists, points, +/-, penalty minutes, time on ice, shifts, power play goals, shots, blocked shots, hits, giveaways, takeaways and faceoff %. Goalies have their shots against, saves, goals against (with the even strength, power play, short handed and penalty shot splits), save % and time on ice.
 
 The stats on the right put the two teams face to face, away team on the left as in the score. Each stat has its two values and a bar split by each team's share: shots on goal, faceoffs, power play %, penalty minutes, hits, blocked shots, giveaways and takeaways. Faceoffs also show the count, like `47% (27/57)`, and the power play shows goals over opportunities.
 
-**Shift chart.** One line per player, coloured while they are on the ice, right under the timeline and lined up with it:
+**Shift chart.** One team at a time, picked with the two logos above the players' names. One line per player, coloured while they are on the ice, right under the timeline and lined up with it:
 
-* The home team is on top. In each team, the skaters are in the order they first went on the ice, so the starters come first, and the goalies are at the bottom. Hovering over a shift shows its period, times and length.
+* The skaters are in the order they first went on the ice, so the starters come first, and the goalies are at the bottom. Hovering over a shift shows its period, times and length.
 * Each goal is a grey line through the whole chart, with the logo of the scoring team.
 * Icons on a player's line show what they did and when: goals, assists, shots, missed and blocked shots, hits, faceoffs, giveaways, takeaways, penalties and saves. A checkbox shows or hides each type, and only goals, assists and penalties are ticked at first. Hovering over an icon names the other player of the play, like "Hit by …" or "Assisted by …". The icons are the SVG files of [`hockey-event-icons-svg/`](hockey-event-icons-svg).
-* Power plays are a see-through rectangle over each team's players: green for the team on the power play, red for the team killing the penalty, blue over both teams at 4 on 4. A checkbox hides them.
+* Power plays are a see-through rectangle over the players: green when the team is on the power play, red when it is killing the penalty, blue at 4 on 4. A checkbox hides them.
 * A player in the penalty box has a dashed red zone on their line for the length of the penalty.
 
 **Linemate and matchup matrices.** Three grids that show how long each pair of skaters was on the ice at the same time: the teammates of each team, then the players of one team against those of the other. The darker the cell, the more time together, and hovering over it gives the time and the share of each player's ice time. They can be filtered by situation (all, even strength, or one team's power play) and by period, and the players can be ordered by linemates, by number or by time on ice. Ordered by linemates, the lines and defensive pairs show up as blocks.
@@ -218,9 +230,6 @@ The data only changes once a day, so query results are cached until 08:00 UTC, a
 ```
 airflow/
   dags/nhl_pipeline.py         the daily DAG
-  dags/backfill_shifts_from_html.py
-                               one-off load of the past shifts, from the HTML reports
-  dags/transfer_raw_files.py   one-off load of the raw tables into a new Snowflake account
   Dockerfile                   Airflow image with the Snowflake and dbt Cloud providers
   docker-compose.yaml          local Airflow (CeleryExecutor)
   docker-compose.vm.yaml       Airflow on the GCP VM (LocalExecutor)
@@ -233,13 +242,11 @@ app/
   app.py                       entry point and navigation
   tabs/                        the pages, one file each
   game_details/                what the Games page shows when a game is opened, one file per part
-                               (timeline, shift chart, matrices, logs, box score, stats)
+                               (timeline, momentum, shift chart, matrices, logs, box score, stats)
   shared/                      what several pages use: Snowflake access, daily cache, team colours, controls,
                                sortable tables, and the code of the Power Play and Penalty Kill pages
   unused/                      pages and charts not shown for now
-hockey-event-icons-svg/        icons of the shift chart, one SVG file per event type
-scripts/
-  replay_player_team_snapshot.py  one-off rebuild of the player team snapshot history
+hockey-event-icons-svg/        icons of the shift chart and of the momentum tooltip, one SVG file each
 .github/
   workflows/keep-app-awake.yml visits the app three times a day
   scripts/keep_app_awake.py    the headless browser script it runs

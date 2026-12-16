@@ -5,9 +5,10 @@ import streamlit as st
 from game_details.box_score import box_score_log
 from game_details.goal_log import goal_log
 from game_details.matrices import linemate_matrices
+from game_details.momentum import momentum_help
 from game_details.penalty_log import penalty_log
 from game_details.play_by_play import pbp_log
-from game_details.shift_chart import SHIFT_LABEL_WIDTH, shift_chart, shift_chart_options
+from game_details.shift_chart import SHIFT_LABEL_WIDTH, shift_chart, shift_chart_options, shift_team_menu
 from game_details.stats import stats_charts
 from game_details.timeline import game_timeline
 
@@ -15,41 +16,47 @@ from game_details.timeline import game_timeline
 # A fragment: the log menu and the play-by-play filters only rerun this game's details, not the
 # whole page
 @st.fragment
-def game_details(game, game_goals, game_data, open_parts):
-    """What the buttons of the card open: the details (timeline, logs, stats), the shift chart and
-    the linemate / matchup matrices. The timeline is on top with any: the shift chart goes right
-    under it, lined up with it, then the matrices, then the details.
+def game_details(game, game_goals, game_data, open_part):
+    """What the buttons of the card open, one at a time: the details (logs, stats) or the shift chart,
+    both under the timeline, or the linemate / matchup matrices alone.
     game_data: the game's rows of each query of load_games and load_shifts, None when it has none.
-    open_parts: "details", "shifts" and "matrices", those that are open."""
+    open_part: "details", "shifts" or "matrices"."""
+    if open_part == "matrices":
+        st.markdown("#### Linemates & matchups")
+        linemate_matrices(game, game_data)
+        return
+
     game_events = game_data["events"]
-    header = st.container(horizontal=True, vertical_alignment="center", gap="medium")
+    header = st.container(horizontal=True, vertical_alignment="center", gap="medium", key=f"timeline_header_{game['GAME_ID']}")
     header.markdown("#### Timeline", width="content")
     # The colouring of the bar, a menu like the logs' below. No title: the menu says what it colours by
     color_by = header.segmented_control(
-        "Color by", ["Leading team", "Manpower"], default="Leading team", required=True,
+        "Color by", ["Leading team", "Manpower", "Momentum"], default="Leading team", required=True,
         key=f"timeline_color_{game['GAME_ID']}", label_visibility="collapsed",
     )
+    if color_by == "Momentum":
+        header.popover("How it works", icon=":material/help:", type="tertiary", width="content").markdown(momentum_help())
     timeline_options = {
         "power_plays": game_data["power_plays"], "game_events": game_events,
-        "by_strength": color_by == "Manpower", "switchable": True,
+        "color_by": color_by, "switchable": True,
     }
-    if "shifts" in open_parts:
-        # The timeline and the shift chart in the same column, so they keep the same width and line
-        # up; the checkboxes on their right, read first since the chart depends on them
-        charts_col, options_col = st.columns([6, 1], gap="medium")
+    if open_part == "shifts":
+        # Two rows of the same columns: the timeline and the shift chart keep the same width and line
+        # up, and the checkboxes start next to the shift chart (nothing on the right of the timeline)
+        columns = {"spec": [6, 1], "gap": "medium"}
+        timeline_col, _ = st.columns(**columns)
+        with timeline_col:
+            game_timeline(game, game_goals, left_space=SHIFT_LABEL_WIDTH, legend_on_left=True, **timeline_options)
+        chart_col, options_col = st.columns(**columns)
+        # Read first: the chart depends on them
         with options_col:
             shown_markers, show_power_plays = shift_chart_options(game)
-        with charts_col:
-            game_timeline(game, game_goals, left_space=SHIFT_LABEL_WIDTH, **timeline_options)
-            shift_chart(game, game_goals, game_data, shown_markers, show_power_plays)
-    else:
-        game_timeline(game, game_goals, **timeline_options)
-    if "matrices" in open_parts:
-        st.markdown("#### Linemates & matchups")
-        linemate_matrices(game, game_data)
-    if "details" not in open_parts:
+        with chart_col.container(key=f"shift_chart_{game['GAME_ID']}"):
+            side = shift_team_menu(game)
+            shift_chart(game, game_goals, game_data, side, shown_markers, show_power_plays)
         return
 
+    game_timeline(game, game_goals, **timeline_options)
     # The game's logs on the left (70%), its team stats always on the right (30%)
     log_col, stats_col = st.columns([7, 3], gap="large")
     with log_col:

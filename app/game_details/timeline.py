@@ -1,4 +1,4 @@
-"""Timeline of a game: a bar over the length of the game in the leading team's colour (or by manpower), cut by
+"""Timeline of a game: a bar over the length of the game in the leading team's colour (or by manpower, or by momentum), cut by
 period, with the scoring team's logo at each goal (home above the bar, away below)."""
 
 import html
@@ -8,10 +8,13 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from game_details.labels import PERIOD_NAMES, event_time, image, joined, parse_details
+from game_details.labels import PERIOD_NAMES, event_time, icon_url, image, joined, parse_details
+from game_details.momentum import LEVELS, POINTS, momentum_minutes
 from game_details.penalties import penalty_outcomes, penalty_reason, penalty_type, resulting_segments, segment_strength
 from shared.common import TIED_COLOR, game_colors, hex_to_rgb
 
+
+OVERTIME_SECONDS = 300  # regular season: 5 minutes, then the shootout
 
 # Sizes in pixels, all derived from the logo size so that changing it keeps everything in place
 BAR_HEIGHT = 20
@@ -38,6 +41,12 @@ PENALTY_BAND = PENALTY_LOGO_HEIGHT + GAP
 PENALTY_STACK_SECONDS = 30
 # The furthest a penalty logo's centre can go without reaching the period names
 PENALTY_MAX_OFFSET = LABELS_OFFSET + PENALTY_BAND - 10 - PENALTY_LOGO_HEIGHT / 2
+
+# Coloured by momentum, the power plays are two stripes in the team's colour, above and below the bar, with
+# a label on the team's side (home above, away below). The gap keeps them apart from a bar of the same colour
+PP_STRIPE_GAP = 3
+PP_STRIPE_HEIGHT = 6
+PP_LABEL_OFFSET = BAR_HEIGHT / 2 + PP_STRIPE_GAP + PP_STRIPE_HEIGHT + 9  # from the middle to the label's centre
 
 # For the pages with a timeline, in a <style> tag
 TIMELINE_TOOLTIP_CSS = """
@@ -72,6 +81,16 @@ STRENGTH_TOOLTIP = [
     alt.Tooltip("LABEL:N", title="title"),
     alt.Tooltip("TIMES:N", title="Time"),
 ]
+# The image isn't shown: it tells the CSS which teams' logos to put next to the numbers (see
+# momentum_tooltip_css, which also counts on the order of the rows)
+MOMENTUM_TOOLTIP = [
+    alt.Tooltip("TIMES:N", title="title"),
+    alt.Tooltip("TEAMS:N", title="image"),
+    alt.Tooltip("LABEL:N", title="Momentum"),
+    alt.Tooltip("WINDOW:N", title="Counted from"),
+    alt.Tooltip("SCORE:N", title="Points"),
+    *(alt.Tooltip(f"{kind}:N", title=name) for kind, name, *_ in POINTS),
+]
 PENALTY_TOOLTIP = [
     alt.Tooltip("PEN_TIME:N", title="title"),
     alt.Tooltip("PEN_HEADSHOT:N", title="image"),
@@ -81,6 +100,44 @@ PENALTY_TOOLTIP = [
     alt.Tooltip("PEN_DRAWN_BY:N", title="Drawn by"),
     alt.Tooltip("PEN_OUTCOME:N", title="Outcome"),
 ]
+
+
+# The icon next to each kind of event of momentum.POINTS
+MOMENTUM_ICONS = {
+    "CLOSE": "close-attempt.svg", "FAR": "other-attempt.svg", "BLOCKED": "shot-blocked.svg",
+    "PUCK": "puck-in-attacking-zone.svg",
+}
+
+
+def momentum_tooltip_css(games):
+    """The logos of the momentum tooltip. A tooltip can only hold text and one image, so they are drawn
+    by CSS: the home team's logo left of the numbers, the away team's right, the logo of the team
+    pressing in the pill, and the icon of each kind of event. games: where the teams' logos are read."""
+    tooltip = '#vg-tooltip-element:has(img[src*="#home-"])'
+    logos = games.drop_duplicates("HOME_TEAM_ABBREVIATION").set_index("HOME_TEAM_ABBREVIATION")["HOME_TEAM_LOGO"]
+    teams = "".join(
+        f'#vg-tooltip-element:has(img[src*="{role}-{team}"]) {{ --{role}-logo: url("{logo}"); }}\n'
+        for team, logo in logos.items() for role in ("home", "away", "pressing")
+    )
+    # Rows: the pill, the time counted from, the points, then the kinds of events
+    icons = "".join(
+        f'{tooltip} tr:nth-child({row}) td.key::after {{ background-image: url("{icon_url(MOMENTUM_ICONS[kind])}"); }}\n'
+        for row, (kind, *_) in enumerate(POINTS, start=4)
+    )
+    return f"""
+{teams}{icons}
+{tooltip} img {{ display: none; }}
+{tooltip} td {{ vertical-align: middle; }}
+{tooltip} td::before, {tooltip} td::after {{ background: center / contain no-repeat; }}
+{tooltip} tr:first-child td.value::before {{ content: ""; display: inline-block; width: 24px; height: 16px; margin-right: 5px; vertical-align: -3px; background-image: var(--pressing-logo); }}
+{tooltip}:has(img[src$="pressing-"]) tr:first-child td.value::before {{ display: none; }}
+{tooltip} tr:nth-child(n+3) td.value {{ position: relative; padding: 2px 34px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }}
+{tooltip} tr:nth-child(n+3) td.value::before, {tooltip} tr:nth-child(n+3) td.value::after {{ content: ""; position: absolute; top: 50%; width: 24px; height: 16px; transform: translateY(-50%); }}
+{tooltip} tr:nth-child(n+3) td.value::before {{ left: 6px; background-image: var(--home-logo); }}
+{tooltip} tr:nth-child(n+3) td.value::after {{ right: 0; background-image: var(--away-logo); }}
+{tooltip} tr:nth-child(2) td.value {{ text-align: center; padding-left: 6px; }}
+{tooltip} tr:nth-child(n+4) td.key::after {{ content: ""; display: inline-block; width: 20px; height: 20px; margin-left: 5px; vertical-align: middle; }}
+"""
 
 
 def shootout_goal(game, game_length):
@@ -110,7 +167,7 @@ def timeline_periods(game, game_goals):
         "END": [1200, 2400, 3600],
     })
     if game["LAST_PERIOD_TYPE"] == "SO":
-        periods.loc[len(periods)] = ["OT", 3600, 3600 + 1200]
+        periods.loc[len(periods)] = ["OT", 3600, 3600 + OVERTIME_SECONDS]
     elif game["LAST_PERIOD_TYPE"] == "OT":
         # The OT ends with the winning goal
         overtime_end = game_goals.loc[game_goals["PERIOD_NUMBER"] == 4, "ELAPSED"].max()
@@ -187,6 +244,75 @@ def strength_pieces(game, power_plays, game_length):
     )
 
 
+def momentum_pieces(game, periods, game_events):
+    """One piece of bar per minute, in the colour of the team pressing, lighter when it is less ahead.
+    A single grey one when the events aren't loaded."""
+    if game_events is None:
+        return pd.DataFrame([{"START": 0, "END": periods["END"].max(), "COLOR": TIED_COLOR, "DASHED": False, "KIND": "none"}])
+    home, away = game["HOME_TEAM_ABBREVIATION"], game["AWAY_TEAM_ABBREVIATION"]
+    home_color, away_color = game_colors(game["HOME_TEAM"], game["AWAY_TEAM"])
+    teams = {"HOME": (home, home_color), "AWAY": (away, away_color)}
+    shares = {level: share for _, level, share in LEVELS}
+
+    def look(minute):
+        if minute["LEVEL"] is None:
+            return {"LABEL": "Even", "COLOR": TIED_COLOR, "KIND": "even"}
+        team, color = teams[minute["SIDE"]]
+        return {
+            "LABEL": f"{team} · {minute['LEVEL']}", "COLOR": tint(color, shares[minute["LEVEL"]]),
+            "KIND": f"{minute['SIDE']} {minute['LEVEL']}",
+        }
+
+    def both(minute, column):
+        """The two teams' numbers, home first: "8 - 1", between their logos in the tooltip."""
+        home_column, away_column = (f"{side} {column}".strip() for side in teams)
+        return f"{minute[home_column]} - {minute[away_column]}"
+
+    return pd.DataFrame([
+        {
+            "START": minute["START"], "END": minute["END"], "DASHED": False, **look(minute),
+            "TIMES": f"{game_clock(minute['START'])} → {game_clock(minute['END'], is_end=True)}",
+            "TEAMS": f"{game['HOME_TEAM_LOGO']}#home-{home}_away-{away}_pressing-{teams[minute['SIDE']][0] if minute['SIDE'] else ''}",
+            "WINDOW": game_clock(minute["WINDOW_START"]),
+            "SCORE": both(minute, ""),
+            **{kind: both(minute, kind) for kind, *_ in POINTS},
+        }
+        for minute in momentum_minutes(periods, game_events).to_dict("records")
+    ])
+
+
+def power_play_layers(game, power_plays, game_length):
+    """The power plays around the momentum bar: their stripes and labels, and the sides that had one."""
+    segments = strength_pieces(game, power_plays, game_length)
+    segments = segments[segments["KIND"].str.startswith(("HOME", "AWAY"))]
+    if segments.empty:
+        return alt.LayerChart(), set()
+    home_color, away_color = game_colors(game["HOME_TEAM"], game["AWAY_TEAM"])
+    side = segments["KIND"].str.split().str[0]
+    segments = segments.assign(SIDE=side, COLOR=side.map({"HOME": home_color, "AWAY": away_color}))
+    inner = BAR_HEIGHT / 2 + PP_STRIPE_GAP
+    stripes = pd.concat([
+        segments.assign(Y_IN=sign * inner, Y_OUT=sign * (inner + PP_STRIPE_HEIGHT)) for sign in (1, -1)
+    ])
+    # One label per power play, even when its strength changes (5 on 4 then 5 on 3)
+    is_new = (side != side.shift()) | (segments["START"] != segments["END"].shift())
+    labels = segments.groupby(is_new.cumsum()).agg(
+        START=("START", "min"), END=("END", "max"), SIDE=("SIDE", "first"), COLOR=("COLOR", "first"),
+    )
+    labels = pd.DataFrame({
+        "MIDDLE": (labels["START"] + labels["END"]) / 2,
+        "LABEL_Y": labels["SIDE"].map({"HOME": PP_LABEL_OFFSET, "AWAY": -PP_LABEL_OFFSET}),
+        "COLOR": labels["COLOR"],
+    })
+    color = alt.Color("COLOR:N", scale=None)
+    layers = alt.Chart(stripes).mark_bar().encode(
+        x="START:Q", x2="END:Q", y="Y_IN:Q", y2="Y_OUT:Q", color=color, tooltip=STRENGTH_TOOLTIP,
+    ) + alt.Chart(labels).mark_text(fontSize=12, fontWeight="bold").encode(
+        x="MIDDLE:Q", y="LABEL_Y:Q", text=alt.value("PP"), color=color, tooltip=alt.value(None),
+    )
+    return layers, set(side)
+
+
 def penalty_logo_positions(penalties):
     """The vertical position of each penalty's logo, in pixels from the middle of the bar: home above,
     away below, each on the first level of its team's stack that is free at that time. A stack too
@@ -251,25 +377,33 @@ def edge_spacers(game_length, left_space):
 
 
 def game_timeline(game, game_goals, left_space=GOAL_LOGO_WIDTH / 2, power_plays=None, game_events=None,
-                  by_strength=False, switchable=False):
+                  color_by="Leading team", switchable=False, legend_on_left=False):
     """The timeline of a game, with its overtime if it had one. left_space: room on its left, as
     wide as the players' names while the shift chart is open under it, so the two line up.
-    by_strength: coloured by manpower (power_plays: the game's rows of data.PP_SEGMENTS_SQL,
-    None for a game without any) with the penalties (game_events), instead of by the leading team.
-    switchable: the colouring can be switched (Games page). Both colourings then have the same
+    color_by: "Leading team", "Manpower" (power_plays: the game's rows of data.PP_SEGMENTS_SQL, None
+    for a game without any) with the penalties (from game_events), or "Momentum" (from
+    game_events) with the power plays around the bar.
+    switchable: the colouring can be switched (Games page). Every colouring then has the same
     layout, the penalties' room included, and a legend of the same height under the chart, so
-    nothing moves when switching."""
+    nothing moves when switching.
+    legend_on_left: the legend goes in left_space, next to the bar, instead of under the chart."""
     periods = timeline_periods(game, game_goals)
     game_length = int(periods["END"].max())
 
-    if by_strength:
+    penalties = pd.DataFrame()
+    power_play_marks, power_play_sides = alt.LayerChart(), set()
+    bar_tooltip = alt.value(None)  # Streamlit turns tooltips on for every mark by default
+    if color_by == "Manpower":
         pieces = strength_pieces(game, power_plays, game_length)
         penalties = timeline_penalties(game, game_events, power_plays)
         bar_tooltip = STRENGTH_TOOLTIP
+    elif color_by == "Momentum":
+        pieces = momentum_pieces(game, periods, game_events)
+        power_play_marks, power_play_sides = power_play_layers(game, power_plays, game_length)
+        if game_events is not None:
+            bar_tooltip = MOMENTUM_TOOLTIP
     else:
         pieces = leading_pieces(game, game_length)
-        penalties = pd.DataFrame()
-        bar_tooltip = alt.value(None)  # Streamlit turns tooltips on for every mark by default
     penalty_band = PENALTY_BAND if switchable else 0
     goal_logo_offset = GOAL_LOGO_OFFSET + penalty_band
     labels_offset = LABELS_OFFSET + penalty_band
@@ -286,7 +420,10 @@ def game_timeline(game, game_goals, left_space=GOAL_LOGO_WIDTH / 2, power_plays=
     # unit is one pixel, so every layer is placed exactly whatever its mark type
     y_scale = alt.Scale(domain=[-height / 2, height / 2], nice=False)
 
-    bar = alt.Chart(pieces.assign(Y_BOTTOM=-BAR_HEIGHT / 2, Y_TOP=BAR_HEIGHT / 2)).mark_bar().encode(
+    # Momentum has one piece per minute, often of the same colour as the next: 1 px longer, to hide the seams
+    bar = alt.Chart(pieces.assign(Y_BOTTOM=-BAR_HEIGHT / 2, Y_TOP=BAR_HEIGHT / 2)).mark_bar(
+        x2Offset=1 if color_by == "Momentum" else 0,
+    ).encode(
         x=alt.X("START:Q", scale=x_scale, axis=None),
         x2="END:Q",
         y=alt.Y("Y_BOTTOM:Q", scale=y_scale, axis=None),
@@ -331,8 +468,10 @@ def game_timeline(game, game_goals, left_space=GOAL_LOGO_WIDTH / 2, power_plays=
         text="PERIOD:N",
     )
 
-    st.altair_chart(
-        (bar + dashes + period_splits + goal_splits + goal_logos + penalty_logos + period_labels
+    # The legend on the left is placed over the chart's empty left side, relative to this box (styles.py)
+    box = st.container(key=f"timeline_box_{game['GAME_ID']}")
+    box.altair_chart(
+        (bar + dashes + power_play_marks + period_splits + goal_splits + goal_logos + penalty_logos + period_labels
          + edge_spacers(game_length, left_space)).properties(
             height=height,
             # Half a logo on each side, so a goal at the very start or end isn't cut off
@@ -341,7 +480,13 @@ def game_timeline(game, game_goals, left_space=GOAL_LOGO_WIDTH / 2, power_plays=
         width="stretch",
     )
     if switchable:
-        st.html(timeline_legend(game, by_strength, left_space, pieces, penalties))
+        groups = legend_groups(game, color_by, pieces, penalties, power_play_sides)
+        if legend_on_left:
+            box.container(key=f"timeline_side_legend_{game['GAME_ID']}").html(f'<div class="tl-side-legend">{groups}</div>')
+        else:
+            # Lined up with the bar: the chart's left padding, then the room left of the game's start
+            indent = GOAL_LOGO_WIDTH / 2 + left_space
+            box.html(f'<div class="tl-legend" style="margin-left: {indent}px;">{groups}</div>')
 
 
 def legend_swatch(color, dashed=False):
@@ -354,20 +499,19 @@ def legend_item(swatch, label):
     return f'<span class="tl-item">{swatch}{html.escape(label)}</span>'
 
 
-def timeline_legend(game, by_strength, left_space, pieces, penalties):
-    """The colours of the bar, under it, lined up with its start: only the cases the game had, from
-    the pieces of bar and the penalties drawn. Same height in both colourings (tl-legend in
-    styles.py), so that switching doesn't move what's under it."""
+def legend_groups(game, color_by, pieces, penalties, power_play_sides):
+    """The HTML of the colours of the bar: only the cases the game had, from the pieces of bar and the
+    penalties drawn."""
     home_color, away_color = game_colors(game["HOME_TEAM"], game["AWAY_TEAM"])
     teams = [
         ("HOME", game["HOME_TEAM_ABBREVIATION"], home_color, game["HOME_TEAM_LOGO"]),
         ("AWAY", game["AWAY_TEAM_ABBREVIATION"], away_color, game["AWAY_TEAM_LOGO"]),
     ]
-    if by_strength:
+    if color_by == "Manpower":
         kinds = set(pieces["KIND"])
         neutral = "".join(
             legend_item(legend_swatch(color), label)
-            for kind, color, label in (("even", TIED_COLOR, "Even strength"), ("4v4", STRENGTH_4V4_COLOR, "4 on 4 / 3 on 3"))
+            for kind, color, label in (("even", TIED_COLOR, "5 on 5"), ("4v4", STRENGTH_4V4_COLOR, "4 on 4 / 3 on 3"))
             if kind in kinds
         )
         groups = [neutral] if neutral else []
@@ -387,6 +531,24 @@ def timeline_legend(game, by_strength, left_space, pieces, penalties):
         logos = "".join(image(logo, "tl-logo") for side, _, _, logo in teams if side in penalized)
         if logos:
             groups.append(legend_item(logos, "Small logos: penalties"))
+    elif color_by == "Momentum":
+        kinds = set(pieces["KIND"])
+        groups = []
+        for side, abbreviation, color, _ in teams:
+            levels = "".join(
+                legend_item(legend_swatch(tint(color, share)), level.capitalize())
+                for _, level, share in LEVELS if f"{side} {level}" in kinds
+            )
+            if levels:
+                groups.append(f'<span class="tl-team">{html.escape(abbreviation)} pressing</span>{levels}')
+        if "even" in kinds:
+            groups.append(legend_item(legend_swatch(TIED_COLOR), "Even"))
+        for side, abbreviation, color, _ in teams:
+            if side in power_play_sides:
+                stripes = f"linear-gradient({color} 0 3px, transparent 3px 8px, {color} 8px)"
+                groups.append(legend_item(legend_swatch(stripes), f"Power play {abbreviation}"))
+        if "none" in kinds:
+            groups.append("No play-by-play for this game yet.")
     else:
         states = set(pieces["STATE"])
         groups = [
@@ -395,10 +557,4 @@ def timeline_legend(game, by_strength, left_space, pieces, penalties):
         ]
         if "tied" in states:
             groups.append(legend_item(legend_swatch(TIED_COLOR), "Tied"))
-    # Lined up with the bar: the chart's left padding, then the room left of the game's start
-    indent = GOAL_LOGO_WIDTH / 2 + left_space
-    return (
-        f'<div class="tl-legend" style="margin-left: {indent}px;">'
-        + "".join(f'<span class="tl-group">{group}</span>' for group in groups)
-        + "</div>"
-    )
+    return "".join(f'<span class="tl-group">{group}</span>' for group in groups)

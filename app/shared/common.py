@@ -146,6 +146,13 @@ def clock(seconds):
 # Snowflake
 # ---------------------------------------------------------------------------
 
+CLOSE_RANGE = 25  # feet from the middle of the net, which is 89 feet from centre ice
+# Condition on fct_games_events: a shot from close range. Not the blocked ones: their position is the
+# block's, not the shot's
+CLOSE_SHOT_SQL = f"""event_type in ('goal', 'shot-on-goal', 'missed-shot')
+                and zone_code = 'O'
+                and sqrt(power(89 - abs(x_coord), 2) + power(y_coord, 2)) <= {CLOSE_RANGE}"""
+
 
 @st.cache_resource
 def _private_key_der():

@@ -268,8 +268,11 @@ def linemate_matrices(game, game_data):
     """The three matrices on one line, under their filters: each team's linemates, then the matchups
     (home players in rows, away in columns, in the same orders). Only the players on the ice in the
     selection show."""
-    if any(game_data[name] is None for name in ("shifts", "linemates", "matchups")):
+    if game_data["shifts"] is None:
         st.info("No shifts for this game yet.")
+        return
+    if game_data["linemates"] is None or game_data["matchups"] is None:
+        st.info("The linemates and matchups of this game aren't computed yet.")
         return
     situations, periods, order_by = matrix_filters(game)
 

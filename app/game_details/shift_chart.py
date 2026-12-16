@@ -1,16 +1,13 @@
-"""Shift chart of a game: one line per player, coloured in the team's colour during each of their shifts and
+"""Shift chart of one team in a game: one line per player, coloured in the team's colour during each of their shifts and
 white the rest of the time, the player's number, position and name on its left. Same x scale as the timeline
 above, and the same spacers (see edge_spacers), so the two line up."""
-
-import base64
-from pathlib import Path
 
 import altair as alt
 import pandas as pd
 import streamlit as st
 
 from game_details.labels import (
-    PERIOD_NAMES, POSITION_NAMES, ZONES, elapsed_seconds, event_time, parse_details, readable,
+    ICONS_DIR, PERIOD_NAMES, POSITION_NAMES, ZONES, elapsed_seconds, event_time, icon_url, parse_details, readable,
 )
 from game_details.penalties import penalty_reason
 from game_details.timeline import GOAL_LOGO_WIDTH, edge_spacers, timeline_periods
@@ -23,13 +20,12 @@ SHIFT_ROW_HEIGHT = SHIFT_BAR_HEIGHT + 6
 SHIFT_ICON_HALO_SIZE = 400  # area in square pixels of the circle behind each event icon: about the bar's height
 SHIFT_ICON_HALO_COLOR = "#e8e8e8"
 SHIFT_ICON_HALO_OPACITY = 0.55
-SHIFT_TEAM_HEIGHT = 30  # the team's name, above its players
-SHIFT_GOAL_LOGO_WIDTH = 48  # the scoring team's logo at each goal: in a band at the top, between the teams and at the bottom
+SHIFT_GOAL_LOGO_WIDTH = 48  # the scoring team's logo at each goal: in a band at the top and one at the bottom
 SHIFT_GOAL_LOGO_HEIGHT = SHIFT_GOAL_LOGO_WIDTH * 2 / 3  # NHL logos are 3:2
 SHIFT_GOAL_BAND = SHIFT_GOAL_LOGO_HEIGHT + 8
 SHIFT_GOAL_LINE_COLOR = "#9e9e9e"
-# During a power play, the section of each team is tinted: green for the team with more skaters,
-# red for the team killing the penalty. 4 on 4 (and 3 on 3 before the overtime): blue over both teams
+# During a power play, the lines are tinted: green when the team has more skaters, red when it is
+# killing the penalty. 4 on 4 (and 3 on 3 before the overtime): blue
 SHIFT_PP_COLORS = {"Power play": "#2e9e5b", "Penalty kill": "#d64545", "Even": "#3b7dd8"}
 SHIFT_PP_OPACITY = 0.2
 SHIFT_GROUP_ORDER = {"C": 0, "L": 0, "R": 0, "D": 1, "G": 2}  # forwards, defense, goalies
@@ -75,19 +71,12 @@ def goal_assists(events):
     return ("Assisted by " + assists).where(assists != "", "Unassisted")
 
 
-# The SVG icons of the events, in hockey-event-icons-svg at the root of the repository
-ICONS_DIR = Path(__file__).resolve().parents[2] / "hockey-event-icons-svg"
 SHIFT_ICON_SIZE = 18  # pixels, on a 24 pixel bar
 
 
 def icon_svg(file_name):
     """The SVG markup of an icon, for the checkboxes (st.image draws SVG markup)."""
     return (ICONS_DIR / file_name).read_text(encoding="utf-8")
-
-
-def icon_url(file_name):
-    """The icon as a data URL, for the chart: embedded in it, nothing to host."""
-    return "data:image/svg+xml;base64," + base64.b64encode((ICONS_DIR / file_name).read_bytes()).decode()
 
 
 # The events shown as icons on the lines of the shift chart, each with the checkbox that shows it:
@@ -165,11 +154,11 @@ def penalty_box(events):
     return boxes.assign(PLAYER_ID=boxes["PLAYER_ID"].astype(int))
 
 
-def manpower_tints(power_plays, teams, game_length):
-    """One row per team and segment of fct_games_pp_segments (but not the 3 on 3 of the overtime, its
-    normal strength): when, the team's section to tint, the colour and the tooltip. teams: see shift_rows."""
+def manpower_tints(power_plays, team, game_length):
+    """One row per segment of fct_games_pp_segments (but not the 3 on 3 of the overtime, its
+    normal strength): when, the section to tint, the colour and the tooltip. team: see shift_rows."""
     is_overtime = (power_plays["STRENGTH"] == "3v3") & (power_plays["START_PERIOD"] >= 4)
-    tints = power_plays[~is_overtime].merge(teams, how="cross")
+    tints = power_plays[~is_overtime].merge(team, how="cross")
     is_even = tints["PP_TEAM_ID"].isna()
     role = (tints["PP_TEAM_ID"] == tints["TEAM_ID"]).map({True: "Power play", False: "Penalty kill"}).mask(is_even, "Even")
     # The strength ("4v5", home team first) from each team's side: "5 on 4" for the away team
@@ -186,70 +175,69 @@ def manpower_tints(power_plays, teams, game_length):
     )
 
 
-def shift_rows(game, shifts):
-    """The vertical place of every line, in pixels from the top: home team first (above, as on the
-    timeline), then away, with a band of goal logos above, between and below the teams. Each team
-    also gets the top and bottom of its players' section, tinted during the power plays. In each team, its name, then its skaters by
-    their first shift, so the starters are on top (forwards first when they went on together, then
-    by number), then its goalies at the bottom."""
+def shift_rows(game, shifts, side):
+    """The vertical place of every line of the side's team ("HOME" or "AWAY"), in pixels from the top:
+    a band of goal logos, the players, another band. The skaters are by their first shift, so the
+    starters are on top (forwards first when they went on together, then by number), then the goalies at
+    the bottom. Returns the team (one row, with the top and bottom of its players' section, tinted during
+    the power plays), its players, the middle of each band and the height of the chart."""
     players = shifts.groupby("PLAYER_ID", as_index=False).agg(
-        TEAM_ID=("TEAM_ID", "first"),
         POSITION=("POSITION", "first"),
         SWEATER_NUMBER=("SWEATER_NUMBER", "first"),
         PLAYER=("PLAYER", "first"),
         FIRST_SHIFT=("START", "min"),
     )
     players = players.assign(
-        IS_HOME=players["TEAM_ID"] == game["HOME_TEAM_ID"],
         IS_GOALIE=players["POSITION"] == "G",
         GROUP=players["POSITION"].map(SHIFT_GROUP_ORDER).fillna(3),
-    ).sort_values(
-        ["IS_HOME", "IS_GOALIE", "FIRST_SHIFT", "GROUP", "SWEATER_NUMBER"], ascending=[False, True, True, True, True],
+    ).sort_values(["IS_GOALIE", "FIRST_SHIFT", "GROUP", "SWEATER_NUMBER"])
+
+    rows, top = [], SHIFT_GOAL_BAND
+    for _, player in players.iterrows():
+        rows.append({
+            "PLAYER_ID": player["PLAYER_ID"],
+            "NUMBER": f"#{int(player['SWEATER_NUMBER'])}" if pd.notna(player["SWEATER_NUMBER"]) else "",
+            "POSITION_NAME": POSITION_NAMES.get(player["POSITION"], ""),
+            "TT_PILL": player["PLAYER"],  # the name, also in the tooltips
+            "MIDDLE": top + SHIFT_BAR_HEIGHT / 2,
+            "BAR_TOP": top,
+            "BAR_BOTTOM": top + SHIFT_BAR_HEIGHT,
+        })
+        top += SHIFT_ROW_HEIGHT
+    team = pd.DataFrame([{
+        "IS_HOME": side == "HOME",
+        "TEAM_ID": game[f"{side}_TEAM_ID"],
+        "LABEL": game[f"{side}_TEAM"],
+        "SECTION_TOP": SHIFT_GOAL_BAND - 3,
+        "SECTION_BOTTOM": top - 3,
+    }])
+    bands = [SHIFT_GOAL_BAND / 2, top + SHIFT_GOAL_BAND / 2]
+    return team, pd.DataFrame(rows), bands, top + SHIFT_GOAL_BAND
+
+
+def shift_team_menu(game):
+    """The menu to pick the team of the shift chart, the two logos side by side, home team first.
+    Returns "HOME" or "AWAY". Placed above the players' names by the CSS (styles.py)."""
+    return st.container(key=f"shift_team_box_{game['GAME_ID']}").segmented_control(
+        "Team", ["HOME", "AWAY"], default="HOME", required=True, key=f"shift_team_{game['GAME_ID']}",
+        format_func=lambda side: f"![{game[f'{side}_TEAM']}]({game[f'{side}_TEAM_LOGO']})", label_visibility="collapsed",
     )
 
-    # The middle of each band of goal logos: the first one at the top, one more after each team
-    teams, rows, bands, top = [], [], [SHIFT_GOAL_BAND / 2], SHIFT_GOAL_BAND
-    for is_home in (True, False):
-        team_players = players[players["IS_HOME"] == is_home]
-        if team_players.empty:
-            continue
-        team = {
-            "IS_HOME": is_home,
-            "TEAM_ID": game["HOME_TEAM_ID"] if is_home else game["AWAY_TEAM_ID"],
-            "LABEL": game["HOME_TEAM"] if is_home else game["AWAY_TEAM"],
-            "LABEL_Y": top + SHIFT_TEAM_HEIGHT - 6,
-        }
-        top += SHIFT_TEAM_HEIGHT
-        team["SECTION_TOP"] = top - 3
-        for _, player in team_players.iterrows():
-            rows.append({
-                "PLAYER_ID": player["PLAYER_ID"],
-                "IS_HOME": is_home,
-                "NUMBER": f"#{int(player['SWEATER_NUMBER'])}" if pd.notna(player["SWEATER_NUMBER"]) else "",
-                "POSITION_NAME": POSITION_NAMES.get(player["POSITION"], ""),
-                "TT_PILL": player["PLAYER"],  # the name, also in the tooltips
-                "MIDDLE": top + SHIFT_BAR_HEIGHT / 2,
-                "BAR_TOP": top,
-                "BAR_BOTTOM": top + SHIFT_BAR_HEIGHT,
-            })
-            top += SHIFT_ROW_HEIGHT
-        team["SECTION_BOTTOM"] = top - 3
-        teams.append(team)
-        bands.append(top + SHIFT_GOAL_BAND / 2)
-        top += SHIFT_GOAL_BAND
-    return pd.DataFrame(teams), pd.DataFrame(rows), bands, top
 
-
-def shift_chart(game, game_goals, game_data, shown_markers, show_power_plays):
-    """The shift chart, with the icons and power plays picked in shift_chart_options."""
-    if game_data["shifts"] is None:
-        st.info("No shifts for this game yet.")
+def shift_chart(game, game_goals, game_data, side, shown_markers, show_power_plays):
+    """The shift chart of the side's team ("HOME" or "AWAY"), with the icons and power plays picked in shift_chart_options."""
+    shifts = game_data["shifts"]
+    if shifts is not None:
+        shifts = shifts[shifts["TEAM_ID"] == game[f"{side}_TEAM_ID"]]
+    if shifts is None or shifts.empty:
+        st.space("medium")  # the menu of the team is placed over the top of the chart
+        st.info("No shifts for this team yet.")
         return
     periods = timeline_periods(game, game_goals)
     game_length = int(periods["END"].max())
     home_color, away_color = game_colors(game["HOME_TEAM"], game["AWAY_TEAM"])
+    team_color = home_color if side == "HOME" else away_color
 
-    shifts = game_data["shifts"]
     shifts = shifts.assign(
         START=elapsed_seconds(shifts["PERIOD"], shifts["START_TIME"]),
         END=elapsed_seconds(shifts["PERIOD"], shifts["END_TIME"]).clip(upper=game_length),
@@ -258,9 +246,8 @@ def shift_chart(game, game_goals, game_data, shown_markers, show_power_plays):
         TT_TIME=shifts["PERIOD"].map(PERIOD_NAMES) + " " + shifts["START_TIME"] + " → " + shifts["END_TIME"],
         TT_DETAILS="Length " + shifts["DURATION"],
     )
-    teams, rows, bands, height = shift_rows(game, shifts)
-    shifts = shifts.merge(rows[["PLAYER_ID", "IS_HOME", "BAR_TOP", "BAR_BOTTOM"]], on="PLAYER_ID")
-    shifts = shifts.assign(TEAM_COLOR=shifts["IS_HOME"].map({True: home_color, False: away_color}))
+    team, rows, bands, height = shift_rows(game, shifts, side)
+    shifts = shifts.merge(rows[["PLAYER_ID", "BAR_TOP", "BAR_BOTTOM"]], on="PLAYER_ID")
 
     # Pixels from the top: one unit is one pixel, as on the timeline. The scales and the hidden axes
     # are set on the first layer only: setting them again on another makes Vega-Lite fail to merge
@@ -275,7 +262,7 @@ def shift_chart(game, game_goals, game_data, shown_markers, show_power_plays):
     ).encode(x=x, x2="END:Q", y=y, y2="BAR_BOTTOM:Q", tooltip=alt.value(None))
 
     shift_rects = alt.Chart(shifts).encode(x="START:Q", x2="END:Q", y="BAR_TOP:Q", y2="BAR_BOTTOM:Q")
-    bars = shift_rects.mark_rect().encode(color=alt.Color("TEAM_COLOR:N", scale=None), tooltip=alt.value(None))
+    bars = shift_rects.mark_rect(color=team_color).encode(tooltip=alt.value(None))
     # The same shifts, invisible, drawn above the power plays: the mouse finds them first, so their
     # tooltip still shows under the tint
     bar_tooltips = shift_rects.mark_rect(opacity=0).encode(tooltip=SHIFT_TOOLTIP)
@@ -292,15 +279,6 @@ def shift_chart(game, game_goals, game_data, shown_markers, show_power_plays):
         align="left", baseline="middle", dx=SHIFT_NAME_LEFT, fontSize=15, color="#333", limit=SHIFT_NAME_MAX_WIDTH,
     ).encode(text="TT_PILL:N")
 
-    team_names = alt.Chart(teams).mark_text(
-        align="left", baseline="bottom", dx=-SHIFT_LABEL_WIDTH, fontSize=17, fontWeight="bold",
-    ).encode(
-        x=alt.datum(0),
-        y="LABEL_Y:Q",
-        text="LABEL:N",
-        tooltip=alt.value(None),
-    )
-
     # Black lines between periods, as on the timeline, over the whole chart
     period_splits = alt.Chart(periods.iloc[1:]).mark_rule(color="black", strokeWidth=2).encode(
         x="START:Q",
@@ -313,7 +291,7 @@ def shift_chart(game, game_goals, game_data, shown_markers, show_power_plays):
     goal_layer = tint_layer = penalty_layer = marker_layer = alt.LayerChart()
 
     if not game_goals.empty:
-        # Each goal: the scoring team's logo in every band (top, between the teams, bottom), joined by a
+        # Each goal: the scoring team's logo in both bands (top and bottom), joined by a
         # grey line that stops at each logo. One row per goal and band for the logos, per goal and
         # stretch between two logos for the lines
         goals = game_goals.assign(
@@ -338,9 +316,9 @@ def shift_chart(game, game_goals, game_data, shown_markers, show_power_plays):
         goal_layer = goal_lines + goal_logos
 
     if show_power_plays and game_data["power_plays"] is not None:
-        # A see-through rectangle over each team's section for as long as the power play lasts. Drawn
+        # A see-through rectangle over the team's lines for as long as the power play lasts. Drawn
         # over the shifts (their tooltips come from bar_tooltips, above it)
-        tints = manpower_tints(game_data["power_plays"], teams, game_length)
+        tints = manpower_tints(game_data["power_plays"], team, game_length)
         if not tints.empty:
             tint_layer = alt.Chart(tints).mark_rect(opacity=SHIFT_PP_OPACITY).encode(
                 x="START:Q",
@@ -373,7 +351,7 @@ def shift_chart(game, game_goals, game_data, shown_markers, show_power_plays):
 
     st.altair_chart(
         (tracks + bars + tint_layer + penalty_layer + bar_tooltips + period_splits + goal_layer + marker_layer
-         + team_names + numbers + positions + names
+         + numbers + positions + names
          + edge_spacers(game_length, SHIFT_LABEL_WIDTH)).properties(
             height=height,
             # Same padding as the timeline, so the periods line up
@@ -396,7 +374,7 @@ def shift_chart_options(game):
     show_power_plays = st.checkbox(
         ":green-background[PP] / :red-background[PK] / :blue-background[4v4]", value=True,
         key=f"shift_pp_{game['GAME_ID']}",
-        help="Power plays: green over the team with more skaters, red over the team killing the penalty. "
-             "4 on 4 (and 3 on 3 before the overtime): blue over both teams",
+        help="Power plays: green when the team has more skaters, red when it is killing the penalty. "
+             "4 on 4 (and 3 on 3 before the overtime): blue",
     )
     return shown_markers, show_power_plays

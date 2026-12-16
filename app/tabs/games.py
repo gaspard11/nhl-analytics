@@ -9,24 +9,28 @@ import streamlit as st
 from game_details.data import load_games, load_goals, load_shifts
 from game_details.layout import game_details
 from game_details.styles import GAME_DETAILS_CSS
-from game_details.timeline import TIMELINE_TOOLTIP_CSS
+from game_details.timeline import TIMELINE_TOOLTIP_CSS, momentum_tooltip_css
 from shared.common import data_version, date_picker, display_season, season_picker
 
 
 SCORE_ROW_LOGO_WIDTH = 100  # pixels
 DAYS_PER_LOAD = 7  # days of games shown at first, and added by the Load more button
 
-# The parts of a card opened by its buttons: (part, name on the button, icon, part closed when it opens).
-# The shift chart is long: opening it hides the details
+# The parts of a card opened by its buttons: (part, name on the button, icon)
 CARD_PARTS = [
-    ("details", "details", ":material/expand_more:", None),
-    ("shifts", "shift chart", ":material/view_timeline:", "details"),
-    ("matrices", "linemate/matchup matrix", ":material/grid_on:", None),
+    ("details", "details", ":material/expand_more:"),
+    ("shifts", "shift chart", ":material/view_timeline:"),
+    ("matrices", "linemate/matchup matrix", ":material/grid_on:"),
 ]
-
-st.html(f"<style>{TIMELINE_TOOLTIP_CSS}{GAME_DETAILS_CSS}</style>")
+# Session state: the (game, part) open, None when all are closed. A single one for the whole page, so
+# opening a part closes the one that was open, in the same game or another
+OPEN_PART_KEY = "games_open_part"
+# Session state: the game just opened, for one run, to keep it in view (see keep_in_view)
+JUST_OPENED_KEY = "games_just_opened"
 
 games, goals_by_game, no_goals = load_goals(data_version())
+
+st.html(f"<style>{TIMELINE_TOOLTIP_CSS}{momentum_tooltip_css(games)}{GAME_DETAILS_CSS}</style>")
 
 
 # ---------------------------------------------------------------------------
@@ -86,43 +90,67 @@ def score_row(game):
         team_col.text(game[f"{side}_TEAM"], text_alignment="center", width="stretch")
 
 
-def toggle_open(key, closes):
-    """Opens or closes a part of the card. Opening it also closes the part in closes, if any."""
-    st.session_state[key] = not st.session_state.get(key, False)
-    if closes and st.session_state[key]:
-        st.session_state[closes] = False
+def toggle_open(game_id, part):
+    """Opens a part of a card, or closes it if it is the one open."""
+    is_open = st.session_state.get(OPEN_PART_KEY) == (game_id, part)
+    st.session_state[OPEN_PART_KEY] = None if is_open else (game_id, part)
+    if not is_open:
+        st.session_state[JUST_OPENED_KEY] = game_id
+
+
+def keep_in_view(game_id):
+    """Opening a game closes the one open above it, which moves the page up: the card just opened could
+    end up above the screen. For 2 seconds, the time for the page to settle, scrolls back to its top
+    when that happens, unless the user scrolls. 60: the height in pixels of the navigation bar."""
+    st.html(f"""<script>
+    (() => {{
+        const end = performance.now() + 2000;
+        let scrolled = false;
+        for (const event of ["wheel", "touchmove", "keydown", "mousedown"])
+            window.addEventListener(event, () => {{ scrolled = true; }}, {{ once: true, passive: true }});
+        const check = () => {{
+            const card = document.querySelector(".st-key-game_card_{game_id}");
+            if (scrolled || !card) return;
+            if (card.getBoundingClientRect().top < 60) card.scrollIntoView({{ block: "start" }});
+            if (performance.now() < end) requestAnimationFrame(check);
+        }};
+        check();
+    }})();
+    </script>""", unsafe_allow_javascript=True)
 
 
 def open_buttons(game_id):
-    """A "Show <part>" / "Hide <part>" button per part of the card, side by side. Returns the parts
-    that are open. on_click runs before the rerun, so the labels already follow the new state."""
+    """A "Show <part>" / "Hide <part>" button per part of the card, side by side. Returns the part
+    that is open, if any. on_click runs before the rerun, so the labels already follow the new state."""
     buttons = st.container(horizontal=True, gap="small")
-    open_parts = []
-    for part, label, icon, closes in CARD_PARTS:
-        key = f"{part}_open_{game_id}"
-        is_open = st.session_state.get(key, False)
+    open_part = None
+    for part, label, icon in CARD_PARTS:
+        is_open = st.session_state.get(OPEN_PART_KEY) == (game_id, part)
         buttons.button(
             f"{'Hide' if is_open else 'Show'} {label}", key=f"{part}_button_{game_id}", icon=icon, type="tertiary",
-            on_click=toggle_open, args=(key, closes and f"{closes}_open_{game_id}"),
+            on_click=toggle_open, args=(game_id, part),
         )
         if is_open:
-            open_parts.append(part)
-    return open_parts
+            open_part = part
+    return open_part
 
 
 for date, day_games in shown_games.groupby("GAME_DATE", sort=False):
     st.subheader(date)
     for _, game in day_games.iterrows():
         game_id = game["GAME_ID"]
-        with st.container(border=True, gap="small"):
+        with st.container(border=True, gap="small", key=f"game_card_{game_id}"):
             score_row(game)
-            # Only the open games build their details on a rerun
-            if open_parts := open_buttons(game_id):
+            # Only the open game builds its details on a rerun
+            if open_part := open_buttons(game_id):
                 game_data = {name: rows_by_game.get(game_id) for name, rows_by_game in data_by_game.items()}
-                game_details(game, goals_by_game.get(game_id, no_goals), game_data, open_parts)
+                game_details(game, goals_by_game.get(game_id, no_goals), game_data, open_part)
 
 if not older_games.empty and st.button("Load more", width="stretch"):
     # At least as far as the next game, so that a long break doesn't make a click show nothing
     days_to_next_game = (selected_date - older_games["GAME_DATE"].max()).days + 1
     st.session_state[shown_days_key] = max(shown_days + DAYS_PER_LOAD, days_to_next_game)
     st.rerun()
+
+if just_opened := st.session_state.pop(JUST_OPENED_KEY, None):
+    keep_in_view(just_opened)
