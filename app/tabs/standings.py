@@ -4,11 +4,12 @@ Official NHL Rank, with every tie breaker, stays as it is."""
 
 import base64
 
-import streamlit as st
 from st_aggrid import JsCode
 
-from common import date_picker, group_picker, load_rankings, season_picker, view_picker
-from sortable_table import NUMBER_COLUMN, TEXT_COLUMN, UNSORTABLE, image_column, sortable_table
+from shared.common import in_group, ranking_controls
+from shared.sortable_table import (
+    NUMBER_COLUMN, PLUS_MINUS_FORMAT, TEXT_COLUMN, UNSORTABLE, image_column, sortable_table, value_format,
+)
 
 
 ROW_HEIGHT = 35  # pixels, st.dataframe's default
@@ -26,14 +27,13 @@ ICON_STEP = 18  # pixels between the left of two icons, at the SVG's own size
 ICON_SVG_HEIGHT = 32
 LAST_10_WIDTH = 175  # pixels, of the Last 10 column
 
-# DIFF as +12 / -3, in green from 0 up and in red below
-DIFF_FORMAT = JsCode("function(params) { return params.value > 0 ? '+' + params.value : String(params.value); }")
+# DIFF in green from 0 up and in red below
 DIFF_STYLE = JsCode(f"""
 function(params) {{
     return {{color: params.value < 0 ? '{LOSS_COLOR}' : '{WIN_COLOR}'}};
 }}
 """)
-POINTS_PCT_FORMAT = JsCode("function(params) { return params.value == null ? '' : params.value.toFixed(3); }")
+POINTS_PCT_FORMAT = value_format("params.value.toFixed(3)")
 
 # Records and streaks are text like 9-2-1 or W2: sorting them alphabetically would mean nothing
 RECORD_COLUMN = {**UNSORTABLE, "flex": 1, "minWidth": 54}
@@ -63,7 +63,7 @@ COLUMN_DEFS = [
     {"field": "GOALS_FOR", "headerName": "GF", "headerTooltip": "Goals for", **SHORT},
     {"field": "GOALS_AGAINST", "headerName": "GA", "headerTooltip": "Goals against", **SHORT},
     {"field": "GOAL_DIFF", "headerName": "DIFF", "headerTooltip": "Goal differential",
-     "valueFormatter": DIFF_FORMAT, "cellStyle": DIFF_STYLE, **LONGER},
+     "valueFormatter": PLUS_MINUS_FORMAT, "cellStyle": DIFF_STYLE, **LONGER},
     {"field": "HOME_RECORD", "headerName": "Home", "headerTooltip": "Record at home: W-L-OT", **RECORD_COLUMN},
     {"field": "AWAY_RECORD", "headerName": "Away", "headerTooltip": "Record away: W-L-OT", **RECORD_COLUMN},
     {"field": "SHOOTOUT_RECORD", "headerName": "S/O", "headerTooltip": "Record in shootouts: W-L", **RECORD_COLUMN},
@@ -99,40 +99,18 @@ def last_10_icons(results):
     return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
 
 
-def standings_table(teams, key):
-    """RANKING is the league order (tie breakers included). The official rank shown is recomputed
-    within the teams displayed, so a division starts at 1. Tied teams share a rank."""
-    table = teams.sort_values("RANKING").assign(
+season_rankings, selected_date, group_column, group = ranking_controls()
+teams = in_group(season_rankings[season_rankings["RANKING_DATE"] == selected_date], group_column, group)
+
+sortable_table(
+    # RANKING is the league order (tie breakers included). The official rank shown is recomputed
+    # within the teams displayed, so a division starts at 1. Tied teams share a rank
+    teams.sort_values("RANKING").assign(
         OFFICIAL_RANK=lambda d: d["RANKING"].rank(method="min").astype(int),
         LAST_10_ICONS=lambda d: d["LAST_10_RESULTS"].map(last_10_icons),
-    )
-    sortable_table(table, COLUMN_DEFS, ROW_HEIGHT, key=key)
-
-
-# ---------------------------------------------------------------------------
-# Controls
-# ---------------------------------------------------------------------------
-
-rankings = load_rankings()
-
-season_col, date_col, view_col, group_col = st.columns([2, 2, 3, 4], vertical_alignment="bottom")
-
-selected_season = season_picker(season_col, rankings["SEASON"].unique())
-season_rankings = rankings[rankings["SEASON"] == selected_season]
-available_dates = sorted(season_rankings["RANKING_DATE"].unique())
-selected_date = date_picker(date_col, available_dates, key=f"date_{selected_season}")
-
-view = view_picker(view_col)
-group_column, group = group_picker(group_col, season_rankings, view)
-
-
-# ---------------------------------------------------------------------------
-# Page
-# ---------------------------------------------------------------------------
-
-day_ranking = season_rankings[season_rankings["RANKING_DATE"] == selected_date]
-if group_column:
-    day_ranking = day_ranking[day_ranking[group_column] == group]
-
-# A new table for every date and group, so the data is never stale
-standings_table(day_ranking, key=f"standings_{selected_season}_{selected_date}_{view}_{group}")
+    ),
+    COLUMN_DEFS,
+    ROW_HEIGHT,
+    # A new table for every date and group, so the data is never stale
+    key=f"standings_{selected_date}_{group}",
+)

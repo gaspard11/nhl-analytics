@@ -4,8 +4,9 @@ trailed, or had a lead in the 3rd. A loss in overtime or in a shootout counts.""
 
 import streamlit as st
 
-from common import IN_THE_3RD_SQL, data_version, date_picker, load_rankings, run_query, season_picker
-from game_details import TIMELINE_TOOLTIP_CSS, game_timeline, load_goals
+from game_details.data import load_goals
+from game_details.timeline import TIMELINE_TOOLTIP_CSS, game_timeline
+from shared.common import IN_THE_3RD_SQL, data_version, date_picker, load_rankings, run_query, season_picker
 
 
 st.html(f"<style>{TIMELINE_TOOLTIP_CSS}</style>")

@@ -5,7 +5,7 @@ import streamlit as st
 import pandas as pd
 st.set_page_config(page_title="NHL", layout="wide")
 
-from common import TEAM_COLORS_MAIN, date_picker, group_picker, load_rankings, season_picker, view_picker
+from shared.common import TEAM_COLORS_MAIN, date_picker, group_picker, load_rankings, season_picker, view_picker
 
 
 # Team pills (logo + abbreviation): Streamlit sizes a pill for its text only, so the logo pushed the
@@ -35,9 +35,7 @@ def team_picker(teams):
     """One pill (logo + abbreviation) per team on the chart, grouped by division.
     Returns the teams to highlight."""
     teams = teams.drop_duplicates("TEAM").sort_values("TEAM")
-    # dim_teams has no abbreviation, but every logo URL contains it: .../COL_light.svg -> COL
-    teams = teams.assign(ABBREV=teams["LOGO_URL"].str.extract(r"/([A-Z]{3})_[^/]*$", expand=False))
-    labels = {team.TEAM: f"![]({team.LOGO_URL}) {team.ABBREV}" for team in teams.itertuples()}
+    labels = {team.TEAM: f"![]({team.LOGO_URL}) {team.ABBREVIATION}" for team in teams.itertuples()}
 
     # Also kept in highlighted_teams, so a team stays highlighted while the conference / division
     # filter hides its pill
