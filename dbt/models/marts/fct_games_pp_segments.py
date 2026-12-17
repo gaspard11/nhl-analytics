@@ -293,6 +293,9 @@ def model(dbt, session):
         )
         .to_pandas()
     )
+    if events.empty:
+        # incremental run with no new events: nothing to replay
+        return session.table(str(dbt.this)).limit(0)
     games = dbt.ref("fct_games").select("game_id", "home_team_id", "away_team_id", "last_period_type").to_pandas()
     
     # Snowflake returns uppercase column names
